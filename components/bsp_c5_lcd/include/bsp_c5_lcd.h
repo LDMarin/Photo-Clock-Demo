@@ -38,3 +38,4 @@ esp_err_t bsp_lcd_set_backlight(uint8_t duty_percent);
 
 esp_err_t bsp_lcd_draw_color_bars_test(esp_lcd_panel_handle_t panel, bool invert_colors);
 esp_err_t bsp_lcd_fill_solid_test(esp_lcd_panel_handle_t panel, uint16_t color_rgb565, bool invert_colors);
+esp_err_t bsp_lcd_mirror_cycle_test(esp_lcd_panel_handle_t panel, bool invert_colors);

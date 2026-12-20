@@ -1,6 +1,9 @@
 #include "bsp_c5_lcd.h"
 
 #include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
 #include "driver/spi_master.h"
@@ -23,8 +26,37 @@
 static const char *TAG = "bsp_c5_lcd";
 
 static SemaphoreHandle_t s_spi_mutex = NULL;
+static SemaphoreHandle_t s_trans_done_sem = NULL;
 static esp_lcd_panel_handle_t s_panel = NULL;
 static bool s_sd_mounted = false;
+static bool s_bl_pwm_ready = false;
+
+static bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_io_handle_t panel_io,
+                                          esp_lcd_panel_io_event_data_t *edata,
+                                          void *user_ctx)
+{
+    (void)panel_io;
+    (void)edata;
+    (void)user_ctx;
+
+    BaseType_t high_task_awoken = pdFALSE;
+    if (s_trans_done_sem)
+    {
+        xSemaphoreGiveFromISR(s_trans_done_sem, &high_task_awoken);
+    }
+    return (high_task_awoken == pdTRUE);
+}
+
+static esp_err_t wait_trans_done(TickType_t timeout_ticks)
+{
+    if (!s_trans_done_sem)
+    {
+        return ESP_OK;
+    }
+    return (xSemaphoreTake(s_trans_done_sem, timeout_ticks) == pdTRUE)
+               ? ESP_OK
+               : ESP_ERR_TIMEOUT;
+}
 
 bool bsp_spi_lock(TickType_t timeout_ticks)
 {
@@ -69,13 +101,24 @@ static esp_err_t init_st7789(void)
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (!s_trans_done_sem)
+    {
+        s_trans_done_sem = xSemaphoreCreateBinary();
+        if (!s_trans_done_sem)
+        {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
     esp_lcd_panel_io_handle_t io_handle = NULL;
     esp_lcd_panel_io_spi_config_t io_cfg = {
         .dc_gpio_num = BSP_PIN_LCD_DC,
         .cs_gpio_num = BSP_PIN_LCD_CS,
         .pclk_hz = 20 * 1000 * 1000,
         .spi_mode = 0,
-        .trans_queue_depth = 10,
+        .trans_queue_depth = 1,
+        .on_color_trans_done = on_color_trans_done,
+        .user_ctx = NULL,
         .lcd_cmd_bits = 8,
         .lcd_param_bits = 8,
     };
@@ -94,7 +137,7 @@ static esp_err_t init_st7789(void)
 
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(s_panel), TAG, "panel reset failed");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel), TAG, "panel init failed");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_set_gap(s_panel, 34, 0), TAG, "panel init failed");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_set_gap(s_panel, 34, 0), TAG, "panel set_gap failed");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_panel, true), TAG, "panel display on failed");
     return ESP_OK;
 }
@@ -128,8 +171,6 @@ static esp_err_t init_sd_card(const char *mount_point)
         .gpio_int = GPIO_NUM_NC,
         .host_id = host.slot,
     };
-    // slot_cfg.gpio_cs = BSP_PIN_SD_CS;
-    // slot_cfg.host_id = host.slot;
 
     sdmmc_card_t *card = NULL;
     esp_err_t err = esp_vfs_fat_sdspi_mount(mount_point, &host, &slot_cfg, &mount_cfg, &card);
@@ -160,11 +201,11 @@ esp_err_t bsp_c5_lcd_init(bsp_handles_t *out_handles)
 
     bsp_lcd_set_backlight(0);
 
-    esp_err_t spi_err = init_spi_bus();
-    if (spi_err == ESP_OK)
+    esp_err_t err = init_spi_bus();
+    if (err == ESP_OK)
     {
-        esp_err_t lcd_err = init_st7789();
-        if (lcd_err == ESP_OK)
+        err = init_st7789();
+        if (err == ESP_OK)
         {
             bsp_lcd_set_backlight(30);
         }
@@ -177,9 +218,8 @@ esp_err_t bsp_c5_lcd_init(bsp_handles_t *out_handles)
         out_handles->sd_mounted = s_sd_mounted;
         out_handles->sd_mount_point = "/sdcard";
     }
-    return spi_err;
+    return err;
 }
-static bool s_bl_pwm_ready = false;
 
 static esp_err_t init_backlight_pwm(void)
 {
@@ -249,15 +289,9 @@ static uint16_t rgb565_wire(uint8_t r, uint8_t g, uint8_t b)
 #endif
 }
 
-esp_err_t bsp_lcd_draw_color_bars_test(esp_lcd_panel_handle_t panel, bool invert_colors)
+static esp_err_t draw_color_bars_locked(esp_lcd_panel_handle_t panel, bool invert_colors)
 {
-    if (!panel)
-    {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    const int strip_h = 20;
-    const int bar_h = BSP_LCD_V_RES / 6;
+    const int strip_h = 16; /* Divides 320 evenly (20 strips) */
 
     const struct
     {
@@ -278,40 +312,48 @@ esp_err_t bsp_lcd_draw_color_bars_test(esp_lcd_panel_handle_t panel, bool invert
         return ESP_ERR_NO_MEM;
     }
 
-    if (!bsp_spi_lock(pdMS_TO_TICKS(2000)))
-    {
-        heap_caps_free(line_buf);
-        return ESP_ERR_TIMEOUT;
-    }
-
     esp_err_t err = esp_lcd_panel_invert_color(panel, invert_colors);
-    if (err == ESP_OK)
+    for (int y = 0; y < BSP_LCD_V_RES && err == ESP_OK; y += strip_h)
     {
-        for (int bar = 0; bar < 6 && err == ESP_OK; bar++)
+        int h = ((y + strip_h) <= BSP_LCD_V_RES) ? strip_h : (BSP_LCD_V_RES - y);
+        for (int row = 0; row < h; row++)
         {
+            int bar = ((y + row) * 6) / BSP_LCD_V_RES;
+            if (bar > 5)
+            {
+                bar = 5;
+            }
             uint16_t px = rgb565_wire(bars[bar].r, bars[bar].g, bars[bar].b);
-            for (int i = 0; i < BSP_LCD_H_RES * strip_h; i++)
+            for (int x = 0; x < BSP_LCD_H_RES; x++)
             {
-                line_buf[i] = px;
+                line_buf[(size_t)row * BSP_LCD_H_RES + (size_t)x] = px;
             }
-
-            int y0 = bar * bar_h;
-            int y1 = (bar == 5) ? BSP_LCD_V_RES : (y0 + bar_h);
-
-            for (int y = y0; y < y1; y += strip_h)
-            {
-                int h = ((y + strip_h) <= y1) ? strip_h : (y1 - y);
-                err = esp_lcd_panel_draw_bitmap(panel, 0, y, BSP_LCD_H_RES, y + h, line_buf);
-                if (err != ESP_OK)
-                {
-                    break;
-                }
-            }
+        }
+        err = esp_lcd_panel_draw_bitmap(panel, 0, y, BSP_LCD_H_RES, y + h, line_buf);
+        if (err == ESP_OK)
+        {
+            err = wait_trans_done(pdMS_TO_TICKS(1000));
         }
     }
 
-    bsp_spi_unlock();
     heap_caps_free(line_buf);
+    return err;
+}
+
+esp_err_t bsp_lcd_draw_color_bars_test(esp_lcd_panel_handle_t panel, bool invert_colors)
+{
+    if (!panel)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!bsp_spi_lock(pdMS_TO_TICKS(2000)))
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    esp_err_t err = draw_color_bars_locked(panel, invert_colors);
+    bsp_spi_unlock();
     return err;
 }
 
@@ -356,9 +398,65 @@ esp_err_t bsp_lcd_fill_solid_test(esp_lcd_panel_handle_t panel, uint16_t color_r
             y_end = BSP_LCD_V_RES;
         }
         err = esp_lcd_panel_draw_bitmap(panel, 0, y, BSP_LCD_H_RES, y_end, buf);
+        if (err == ESP_OK)
+        {
+            err = wait_trans_done(pdMS_TO_TICKS(1000));
+        }
     }
 
     bsp_spi_unlock();
     heap_caps_free(buf);
     return err;
+}
+
+static esp_err_t apply_mirror_and_draw(esp_lcd_panel_handle_t panel,
+                                       bool mirror_x,
+                                       bool mirror_y,
+                                       bool invert_colors)
+{
+    if (!bsp_spi_lock(pdMS_TO_TICKS(2000)))
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    esp_err_t err = esp_lcd_panel_mirror(panel, mirror_x, mirror_y);
+    if (err == ESP_OK)
+    {
+        err = draw_color_bars_locked(panel, invert_colors);
+    }
+
+    bsp_spi_unlock();
+    return err;
+}
+
+esp_err_t bsp_lcd_mirror_cycle_test(esp_lcd_panel_handle_t panel, bool invert_colors)
+{
+    if (!panel)
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const TickType_t hold_ticks = pdMS_TO_TICKS(2000);
+
+    /* 1. Normal */
+    ESP_RETURN_ON_ERROR(apply_mirror_and_draw(panel, false, false, invert_colors),
+                        TAG, "normal mirror step failed");
+    vTaskDelay(hold_ticks);
+
+    /* 2. Mirror X (2s) */
+    ESP_RETURN_ON_ERROR(apply_mirror_and_draw(panel, true, false, invert_colors),
+                        TAG, "mirror X step failed");
+    vTaskDelay(hold_ticks);
+
+    /* 3. Mirror Y (2s) */
+    ESP_RETURN_ON_ERROR(apply_mirror_and_draw(panel, false, true, invert_colors),
+                        TAG, "mirror Y step failed");
+    vTaskDelay(hold_ticks);
+
+    /* 4. Back to normal (2s) */
+    ESP_RETURN_ON_ERROR(apply_mirror_and_draw(panel, false, false, invert_colors),
+                        TAG, "restore mirror step failed");
+    vTaskDelay(hold_ticks);
+
+    return ESP_OK;
 }
