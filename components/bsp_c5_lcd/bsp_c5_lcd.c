@@ -58,6 +58,11 @@ static esp_err_t wait_trans_done(TickType_t timeout_ticks)
                : ESP_ERR_TIMEOUT;
 }
 
+esp_err_t bsp_lcd_wait_trans_done(TickType_t timeout_ticks)
+{
+    return wait_trans_done(timeout_ticks);
+}
+
 bool bsp_spi_lock(TickType_t timeout_ticks)
 {
     if (!s_spi_mutex)

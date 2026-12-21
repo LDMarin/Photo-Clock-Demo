@@ -35,6 +35,7 @@ esp_err_t bsp_c5_lcd_init(bsp_handles_t *out_handles);
 bool bsp_spi_lock(TickType_t timeout_ticks);
 void bsp_spi_unlock(void);
 esp_err_t bsp_lcd_set_backlight(uint8_t duty_percent);
+esp_err_t bsp_lcd_wait_trans_done(TickType_t timeout_ticks);
 
 esp_err_t bsp_lcd_draw_color_bars_test(esp_lcd_panel_handle_t panel, bool invert_colors);
 esp_err_t bsp_lcd_fill_solid_test(esp_lcd_panel_handle_t panel, uint16_t color_rgb565, bool invert_colors);

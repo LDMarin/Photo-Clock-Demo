@@ -21,7 +21,13 @@ static esp_err_t lcd_strip_cb(int x,
     {
         return ESP_ERR_TIMEOUT;
     }
+
     esp_err_t err = esp_lcd_panel_draw_bitmap(panel, x, y, x + width, y + height, pixels);
+    if (err == ESP_OK)
+    {
+        err = bsp_lcd_wait_trans_done(pdMS_TO_TICKS(1000));
+    }
+
     bsp_spi_unlock();
     return err;
 }
