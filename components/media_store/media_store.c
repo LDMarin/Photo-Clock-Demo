@@ -10,6 +10,9 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "jpeg_decoder.h" /* espressif/esp_jpeg */
+
+#define MEDIA_STORE_MAX_JPEG_BYTES (180 * 1024)
 
 static const char *TAG = "media_store";
 
@@ -152,24 +155,51 @@ esp_err_t media_store_probe_jpeg(const char *path, media_image_info_t *out_info)
     ESP_RETURN_ON_FALSE(path && out_info, ESP_ERR_INVALID_ARG, TAG, "bad args");
     memset(out_info, 0, sizeof(*out_info));
 
+    const size_t header_cap = 4096;
+    uint8_t *header = heap_caps_malloc(header_cap, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    ESP_RETURN_ON_FALSE(header != NULL, ESP_ERR_NO_MEM, TAG, "header alloc failed");
+
     if (!bsp_spi_lock(pdMS_TO_TICKS(2000)))
     {
+        heap_caps_free(header);
         return ESP_ERR_TIMEOUT;
     }
+
     FILE *f = fopen(path, "rb");
     if (!f)
     {
         bsp_spi_unlock();
+        heap_caps_free(header);
         return ESP_ERR_NOT_FOUND;
     }
 
-    /* Minimal SOF0/SOF2 marker scan; replace with esp_jpeg_get_image_info() once wired. */
-    uint8_t buf[64 * 1024]; /* Avoid on ESP32-C5: keep read chunks <= 4-8 KiB in final code */
-    (void)buf;
+    size_t n = fread(header, 1, header_cap, f);
     fclose(f);
     bsp_spi_unlock();
 
-    return ESP_ERR_NOT_SUPPORTED;
+    if (n < 16)
+    {
+        heap_caps_free(header);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    esp_jpeg_image_cfg_t cfg = {
+        .indata = header,
+        .indata_size = (int)n,
+        .out_format = JPEG_IMAGE_FORMAT_RGB565,
+        .out_scale = JPEG_IMAGE_SCALE_0,
+        .flags = {.swap_color_bytes = 0},
+    };
+    esp_jpeg_image_output_t out = {0};
+    esp_err_t err = esp_jpeg_get_image_info(&cfg, &out);
+    if (err == ESP_OK)
+    {
+        out_info->width = (int)out.width;
+        out_info->height = (int)out.height;
+    }
+
+    heap_caps_free(header);
+    return err;
 }
 
 esp_err_t media_store_decode_jpeg_strips(const char *path,
@@ -182,8 +212,130 @@ esp_err_t media_store_decode_jpeg_strips(const char *path,
 {
     ESP_RETURN_ON_FALSE(path && on_strip && target_w > 0 && target_h > 0 && strip_h > 0,
                         ESP_ERR_INVALID_ARG, TAG, "bad args");
-    (void)swap_bytes_for_spi;
-    (void)user_ctx;
-    /* Wire esp_jpeg output callback to emit (target_w x strip_h) RGB565 strips. */
-    return ESP_ERR_NOT_SUPPORTED;
+
+    if (!bsp_spi_lock(pdMS_TO_TICKS(2000)))
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    FILE *f = fopen(path, "rb");
+    if (!f)
+    {
+        bsp_spi_unlock();
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    if (fseek(f, 0, SEEK_END) != 0)
+    {
+        fclose(f);
+        bsp_spi_unlock();
+        return ESP_FAIL;
+    }
+    long file_sz = ftell(f);
+    rewind(f);
+
+    if (file_sz <= 0 || file_sz > MEDIA_STORE_MAX_JPEG_BYTES)
+    {
+        fclose(f);
+        bsp_spi_unlock();
+        ESP_LOGW(TAG, "JPEG size %ld out of bounds for %s", file_sz, path);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    uint8_t *jpg_buf = heap_caps_malloc((size_t)file_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!jpg_buf)
+    {
+        fclose(f);
+        bsp_spi_unlock();
+        return ESP_ERR_NO_MEM;
+    }
+
+    size_t read_sz = fread(jpg_buf, 1, (size_t)file_sz, f);
+    fclose(f);
+    bsp_spi_unlock();
+
+    if (read_sz != (size_t)file_sz)
+    {
+        heap_caps_free(jpg_buf);
+        return ESP_FAIL;
+    }
+
+    esp_jpeg_image_cfg_t cfg = {
+        .indata = jpg_buf,
+        .indata_size = (int)read_sz,
+        .out_format = JPEG_IMAGE_FORMAT_RGB565,
+        .out_scale = JPEG_IMAGE_SCALE_0,
+        .flags = {.swap_color_bytes = swap_bytes_for_spi ? 1 : 0},
+    };
+    esp_jpeg_image_output_t out = {0};
+
+    esp_err_t err = esp_jpeg_get_image_info(&cfg, &out);
+    if (err != ESP_OK)
+    {
+        heap_caps_free(jpg_buf);
+        return err;
+    }
+
+    size_t out_bytes = out.output_len;
+    uint8_t *rgb_buf = heap_caps_malloc(out_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!rgb_buf)
+    {
+        heap_caps_free(jpg_buf);
+        return ESP_ERR_NO_MEM;
+    }
+
+    cfg.outbuf = rgb_buf;
+    cfg.outbuf_size = (int)out_bytes;
+
+    err = esp_jpeg_decode(&cfg, &out);
+    heap_caps_free(jpg_buf);
+    if (err != ESP_OK)
+    {
+        heap_caps_free(rgb_buf);
+        return err;
+    }
+
+    uint16_t *strip_buf = heap_caps_malloc((size_t)target_w * (size_t)strip_h * sizeof(uint16_t),
+                                           MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!strip_buf)
+    {
+        heap_caps_free(rgb_buf);
+        return ESP_ERR_NO_MEM;
+    }
+
+    const uint16_t *src = (const uint16_t *)rgb_buf;
+    int src_w = (int)out.width;
+    int src_h = (int)out.height;
+
+    for (int y = 0; y < target_h && err == ESP_OK; y += strip_h)
+    {
+        int h = ((y + strip_h) <= target_h) ? strip_h : (target_h - y);
+
+        for (int row = 0; row < h; row++)
+        {
+            int dy = y + row;
+            int sy = (src_h == target_h) ? dy : ((dy * src_h) / target_h);
+            const uint16_t *src_row = src + ((size_t)sy * (size_t)src_w);
+            uint16_t *dst_row = strip_buf + ((size_t)row * (size_t)target_w);
+
+            if (src_w == target_w)
+            {
+                memcpy(dst_row, src_row, (size_t)target_w * sizeof(uint16_t));
+            }
+            else
+            {
+                for (int x = 0; x < target_w; x++)
+                {
+                    int sx = (x * src_w) / target_w;
+                    dst_row[x] = src_row[sx];
+                }
+            }
+        }
+
+        err = on_strip(0, y, target_w, h, strip_buf, user_ctx);
+    }
+
+    heap_caps_free(strip_buf);
+    heap_caps_free(rgb_buf);
+    return err;
 }
