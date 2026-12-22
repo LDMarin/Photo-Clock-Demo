@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -11,6 +12,8 @@
 #include "bsp_c5_lcd.h"
 #include "media_store.h"
 #include "net_web.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 
 static const char *TAG = "net_web";
 
@@ -21,8 +24,12 @@ static bool s_sta_connected = false;
 static uint32_t s_interval_ms = 8000;
 static bool s_shuffle = false;
 
+static char s_sta_ip[16] = "0.0.0.0";
+static char s_saved_ssid[33] = {0};
+
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT BIT1
+#define WIFI_NVS_NS "wifi_cfg"
 
 static const char INDEX_HTML[] =
     "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -64,15 +71,136 @@ static void sanitize_name(const char *in, char *out, size_t out_sz)
     }
 }
 
+static void set_cors_headers(httpd_req_t *req)
+{
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "Content-Type");
+}
+
+static esp_err_t options_handler(httpd_req_t *req)
+{
+    set_cors_headers(req);
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static esp_err_t ensure_nvs_ready(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND)
+    {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    return err;
+}
+
+static esp_err_t save_wifi_nvs(const char *ssid, const char *pass)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(WIFI_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK)
+        return err;
+    err = nvs_set_str(h, "ssid", ssid);
+    if (err == ESP_OK)
+        err = nvs_set_str(h, "pass", pass ? pass : "");
+    if (err == ESP_OK)
+        err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
+static bool apply_saved_sta_config(bool reconnect)
+{
+    nvs_handle_t h;
+    if (nvs_open(WIFI_NVS_NS, NVS_READONLY, &h) != ESP_OK)
+        return false;
+
+    wifi_config_t sta_cfg = {0};
+    size_t ssid_len = sizeof(sta_cfg.sta.ssid);
+    size_t pass_len = sizeof(sta_cfg.sta.password);
+    esp_err_t err = nvs_get_str(h, "ssid", (char *)sta_cfg.sta.ssid, &ssid_len);
+    if (err != ESP_OK || sta_cfg.sta.ssid[0] == '\0')
+    {
+        nvs_close(h);
+        return false;
+    }
+    if (nvs_get_str(h, "pass", (char *)sta_cfg.sta.password, &pass_len) != ESP_OK)
+    {
+        sta_cfg.sta.password[0] = '\0';
+    }
+    nvs_close(h);
+
+    sta_cfg.sta.threshold.authmode =
+        (sta_cfg.sta.password[0] != '\0') ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    strlcpy(s_saved_ssid, (char *)sta_cfg.sta.ssid, sizeof(s_saved_ssid));
+
+    err = esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+    if (err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "esp_wifi_set_config(STA) failed: %s", esp_err_to_name(err));
+        return false;
+    }
+
+    if (reconnect)
+    {
+        esp_err_t derr = esp_wifi_disconnect();
+        if (derr != ESP_OK && derr != ESP_ERR_WIFI_NOT_STARTED)
+        {
+            ESP_LOGW(TAG, "esp_wifi_disconnect: %s", esp_err_to_name(derr));
+        }
+        esp_err_t cerr = esp_wifi_connect();
+        if (cerr != ESP_OK)
+        {
+            ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(cerr));
+        }
+    }
+    return true;
+}
+
+static bool json_extract_str(const char *body, const char *key, char *out, size_t out_sz)
+{
+    char pat[48];
+    int n = snprintf(pat, sizeof(pat), "\"%s\"", key);
+    if (n <= 0 || (size_t)n >= sizeof(pat))
+        return false;
+    const char *p = strstr(body, pat);
+    if (!p)
+        return false;
+    p = strchr(p + n, ':');
+    if (!p)
+        return false;
+    p = strchr(p, '"');
+    if (!p)
+        return false;
+    p++;
+
+    size_t i = 0;
+    while (*p && *p != '"' && i + 1 < out_sz)
+    {
+        if (*p == '\\' && p[1])
+            p++;
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+    return (*p == '"');
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+    (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START)
     {
-        esp_wifi_connect();
+        if (s_saved_ssid[0] != '\0')
+        {
+            esp_wifi_connect();
+        }
     }
     else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED)
     {
         s_sta_connected = false;
+        snprintf(s_sta_ip, sizeof(s_sta_ip), "0.0.0.0");
         if (s_wifi_events)
             xEventGroupSetBits(s_wifi_events, WIFI_FAIL_BIT);
     }
@@ -80,7 +208,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         s_sta_connected = true;
-        ESP_LOGI(TAG, "STA IP: " IPSTR, IP2STR(&ev->ip_info.ip));
+        snprintf(s_sta_ip, sizeof(s_sta_ip), IPSTR, IP2STR(&ev->ip_info.ip));
+        ESP_LOGI(TAG, "STA IP: %s", s_sta_ip);
         if (s_wifi_events)
             xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
     }
@@ -88,28 +217,96 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 
 static esp_err_t root_get_handler(httpd_req_t *req)
 {
+    set_cors_headers(req);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     return httpd_resp_send(req, INDEX_HTML, strlen(INDEX_HTML));
 }
 
 static esp_err_t status_get_handler(httpd_req_t *req)
 {
-    char buf[256];
+    char buf[288];
     size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     size_t max_blk = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
     int n = snprintf(buf, sizeof(buf),
-                     "{\"sta\":%s,\"interval_ms\":%u,\"shuffle\":%s,\"heap_free\":%u,\"heap_max_block\":%u}",
+                     "{\"sta\":%s,\"sta_ip\":\"%s\",\"interval_ms\":%u,\"shuffle\":%s,\"heap_free\":%u,\"heap_max_block\":%u}",
                      s_sta_connected ? "true" : "false",
+                     s_sta_ip,
                      (unsigned)s_interval_ms,
                      s_shuffle ? "true" : "false",
                      (unsigned)free_int,
                      (unsigned)max_blk);
+    set_cors_headers(req);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
 }
 
+static esp_err_t wifi_get_handler(httpd_req_t *req)
+{
+    char resp[192];
+    set_cors_headers(req);
+    httpd_resp_set_type(req, "application/json");
+    int n = snprintf(resp, sizeof(resp),
+                     "{\"configured\":%s,\"ssid\":\"%s\",\"connected\":%s,\"ip\":\"%s\"}",
+                     s_saved_ssid[0] ? "true" : "false",
+                     s_saved_ssid,
+                     s_sta_connected ? "true" : "false",
+                     s_sta_ip);
+    return httpd_resp_send(req, resp, n);
+}
+
+static esp_err_t wifi_post_handler(httpd_req_t *req)
+{
+    set_cors_headers(req);
+    if (req->content_len <= 0 || req->content_len > 256)
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid payload");
+        return ESP_FAIL;
+    }
+    char body[257] = {0};
+    int r = httpd_req_recv(req, body, req->content_len);
+    if (r <= 0)
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Read failed");
+        return ESP_FAIL;
+    }
+
+    char ssid[33] = {0}, pass[65] = {0};
+    if (!json_extract_str(body, "ssid", ssid, sizeof(ssid)) || ssid[0] == '\0')
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing ssid");
+        return ESP_FAIL;
+    }
+    json_extract_str(body, "password", pass, sizeof(pass));
+
+    if (save_wifi_nvs(ssid, pass) != ESP_OK)
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "NVS save failed");
+        return ESP_FAIL;
+    }
+    strlcpy(s_saved_ssid, ssid, sizeof(s_saved_ssid));
+    s_sta_connected = false;
+    snprintf(s_sta_ip, sizeof(s_sta_ip), "0.0.0.0");
+
+    wifi_config_t sta_cfg = {0};
+    strlcpy((char *)sta_cfg.sta.ssid, ssid, sizeof(sta_cfg.sta.ssid));
+    strlcpy((char *)sta_cfg.sta.password, pass, sizeof(sta_cfg.sta.password));
+    sta_cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+
+    esp_err_t derr = esp_wifi_disconnect();
+    if (derr != ESP_OK && derr != ESP_ERR_WIFI_NOT_STARTED)
+    {
+        ESP_LOGW(TAG, "esp_wifi_disconnect: %s", esp_err_to_name(derr));
+    }
+    esp_wifi_connect();
+
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
 static esp_err_t upload_post_handler(httpd_req_t *req)
 {
+    set_cors_headers(req);
     if (req->content_len <= 0 || req->content_len > (512 * 1024))
     {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JPEG size");
@@ -185,17 +382,27 @@ static esp_err_t upload_post_handler(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Write failed");
         return ESP_FAIL;
     }
+    bsp_spi_unlock();
 
+    /* media_store_probe_jpeg() acquires bsp_spi_lock() internally */
     media_image_info_t info = {0};
     esp_err_t perr = media_store_probe_jpeg(tmp_path, &info);
     if (perr != ESP_OK || info.width != BSP_LCD_H_RES || info.height != BSP_LCD_V_RES)
     {
-        unlink(tmp_path);
-        bsp_spi_unlock();
+        if (bsp_spi_lock(pdMS_TO_TICKS(2000)))
+        {
+            unlink(tmp_path);
+            bsp_spi_unlock();
+        }
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Must be 172x320 baseline JPEG");
         return ESP_FAIL;
     }
 
+    if (!bsp_spi_lock(pdMS_TO_TICKS(5000)))
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "SPI busy");
+        return ESP_FAIL;
+    }
     unlink(final_path);
     if (rename(tmp_path, final_path) != 0)
     {
@@ -223,6 +430,7 @@ esp_err_t net_web_start(const net_web_config_t *cfg)
     s_interval_ms = cfg->default_interval_ms ? cfg->default_interval_ms : 8000;
     s_shuffle = cfg->default_shuffle;
 
+    ESP_ERROR_CHECK(ensure_nvs_ready());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_wifi_events = xEventGroupCreate();
@@ -248,19 +456,29 @@ esp_err_t net_web_start(const net_web_config_t *cfg)
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+    apply_saved_sta_config(false);
     ESP_ERROR_CHECK(esp_wifi_start());
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.stack_size = 6144;
-    hcfg.max_uri_handlers = 6;
+    hcfg.max_uri_handlers = 10;
     ESP_ERROR_CHECK(httpd_start(&s_server, &hcfg));
 
     httpd_uri_t u_root = {.uri = "/", .method = HTTP_GET, .handler = root_get_handler};
     httpd_uri_t u_status = {.uri = "/api/status", .method = HTTP_GET, .handler = status_get_handler};
+    httpd_uri_t u_wifi_get = {.uri = "/api/wifi", .method = HTTP_GET, .handler = wifi_get_handler};
+    httpd_uri_t u_wifi_post = {.uri = "/api/wifi", .method = HTTP_POST, .handler = wifi_post_handler};
+    httpd_uri_t u_wifi_opt = {.uri = "/api/wifi", .method = HTTP_OPTIONS, .handler = options_handler};
     httpd_uri_t u_upload = {.uri = "/api/upload", .method = HTTP_POST, .handler = upload_post_handler};
+    httpd_uri_t u_upload_opt = {.uri = "/api/upload", .method = HTTP_OPTIONS, .handler = options_handler};
+
     httpd_register_uri_handler(s_server, &u_root);
     httpd_register_uri_handler(s_server, &u_status);
+    httpd_register_uri_handler(s_server, &u_wifi_get);
+    httpd_register_uri_handler(s_server, &u_wifi_post);
+    httpd_register_uri_handler(s_server, &u_wifi_opt);
     httpd_register_uri_handler(s_server, &u_upload);
+    httpd_register_uri_handler(s_server, &u_upload_opt);
 
     ESP_LOGI(TAG, "AP '%s' & HTTP server started", (char *)ap_cfg.ap.ssid);
     return ESP_OK;
