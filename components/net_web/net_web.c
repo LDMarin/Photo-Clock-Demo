@@ -28,7 +28,9 @@ static bool s_shuffle = false;
 
 static char s_sta_ip[16] = "0.0.0.0";
 static char s_saved_ssid[33] = {0};
+static int s_sta_retry = 0;
 
+#define STA_MAX_RETRY 5
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT BIT1
 #define WIFI_NVS_NS "wifi_cfg"
@@ -227,11 +229,18 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     {
         s_sta_connected = false;
         snprintf(s_sta_ip, sizeof(s_sta_ip), "0.0.0.0");
+        if (s_saved_ssid[0] != '\0' && s_sta_retry < STA_MAX_RETRY)
+        {
+            s_sta_retry++;
+            ESP_LOGW(TAG, "STA disconnected, retry %d/%d", s_sta_retry, STA_MAX_RETRY);
+            esp_wifi_connect();
+        }
         if (s_wifi_events)
             xEventGroupSetBits(s_wifi_events, WIFI_FAIL_BIT);
     }
     else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP)
     {
+        s_sta_retry = 0;
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         s_sta_connected = true;
         snprintf(s_sta_ip, sizeof(s_sta_ip), IPSTR, IP2STR(&ev->ip_info.ip));
@@ -324,6 +333,7 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
     {
         ESP_LOGW(TAG, "esp_wifi_disconnect: %s", esp_err_to_name(derr));
     }
+    s_sta_retry = 0;
     esp_wifi_connect();
 
     httpd_resp_set_type(req, "application/json");
@@ -356,6 +366,7 @@ static esp_err_t wifi_delete_handler(httpd_req_t *req)
 
     wifi_config_t empty_sta = {0};
     esp_wifi_set_config(WIFI_IF_STA, &empty_sta);
+    s_sta_retry = 0;
     esp_err_t derr = esp_wifi_disconnect();
     if (derr != ESP_OK && derr != ESP_ERR_WIFI_NOT_STARTED)
     {
@@ -775,6 +786,7 @@ esp_err_t net_web_start(const net_web_config_t *cfg)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     apply_saved_sta_config(false);
     ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_band_mode(WIFI_BAND_MODE_2G_ONLY));
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
