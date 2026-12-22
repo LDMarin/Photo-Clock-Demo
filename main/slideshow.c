@@ -188,6 +188,7 @@ void slideshow_task(void *arg)
 
         if (!displayed)
         {
+            vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
 

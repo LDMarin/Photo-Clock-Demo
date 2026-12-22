@@ -6,6 +6,9 @@
     "--query-driver=**",
     "--compile-commands-dir=c:\\Users\\LDMarin\\Documents\\ESP32\\Photo-Clock-Demo\\build"
   ],
+  "cmake.configureOnOpen": false,
+  "cmake.configureOnEdit": false,
+  "cmake.buildDirectory": "${workspaceFolder}/build",
   "idf.openOcdConfigs": ["board/esp32c5-builtin.cfg"],
   "idf.customExtraVars": {
     "IDF_TARGET": "esp32c5"

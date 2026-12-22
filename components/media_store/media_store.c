@@ -16,6 +16,10 @@
 
 static const char *TAG = "media_store";
 
+/* Persistent internal RGB565 decode buffer to avoid per-frame heap fragmentation */
+static uint8_t *s_rgb_buf = NULL;
+static size_t s_rgb_cap = 0;
+
 static bool has_jpeg_ext(const char *name)
 {
     const char *dot = strrchr(name, '.');
@@ -31,6 +35,16 @@ static int cmp_str_ptr(const void *a, const void *b)
     const char *const *sa = (const char *const *)a;
     const char *const *sb = (const char *const *)b;
     return strcmp(*sa, *sb);
+}
+
+void media_store_release_decode_buffer(void)
+{
+    if (s_rgb_buf)
+    {
+        heap_caps_free(s_rgb_buf);
+        s_rgb_buf = NULL;
+    }
+    s_rgb_cap = 0;
 }
 
 esp_err_t media_store_scan(const char *root_dir,
@@ -242,6 +256,16 @@ esp_err_t media_store_decode_jpeg_strips(const char *path,
         return ESP_ERR_INVALID_SIZE;
     }
 
+    size_t largest_before_jpg = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if ((size_t)file_sz + 4096 > largest_before_jpg)
+    {
+        fclose(f);
+        bsp_spi_unlock();
+        ESP_LOGW(TAG, "Skip %s: jpg %ld B exceeds largest block %u B",
+                 path, file_sz, (unsigned)largest_before_jpg);
+        return ESP_ERR_NO_MEM;
+    }
+
     uint8_t *jpg_buf = heap_caps_malloc((size_t)file_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!jpg_buf)
     {
@@ -276,22 +300,39 @@ esp_err_t media_store_decode_jpeg_strips(const char *path,
         return err;
     }
 
-    size_t out_bytes = out.output_len;
-    uint8_t *rgb_buf = heap_caps_malloc(out_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!rgb_buf)
+    size_t needed = out.output_len;
+    if (needed > s_rgb_cap)
     {
-        heap_caps_free(jpg_buf);
-        return ESP_ERR_NO_MEM;
+        size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (needed > free_internal || (s_rgb_buf == NULL && needed > largest))
+        {
+            ESP_LOGW(TAG, "Skip decode: need %u B, free %u B, largest %u B",
+                     (unsigned)needed, (unsigned)free_internal, (unsigned)largest);
+            heap_caps_free(jpg_buf);
+            return ESP_ERR_NO_MEM;
+        }
+
+        uint8_t *grown = heap_caps_realloc(s_rgb_buf, needed,
+                                           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!grown)
+        {
+            ESP_LOGW(TAG, "Realloc failed for %u B (largest %u B)",
+                     (unsigned)needed, (unsigned)largest);
+            heap_caps_free(jpg_buf);
+            return ESP_ERR_NO_MEM;
+        }
+        s_rgb_buf = grown;
+        s_rgb_cap = needed;
     }
 
-    cfg.outbuf = rgb_buf;
-    cfg.outbuf_size = (int)out_bytes;
+    cfg.outbuf = s_rgb_buf;
+    cfg.outbuf_size = (int)needed;
 
     err = esp_jpeg_decode(&cfg, &out);
     heap_caps_free(jpg_buf);
     if (err != ESP_OK)
     {
-        heap_caps_free(rgb_buf);
         return err;
     }
 
@@ -299,11 +340,10 @@ esp_err_t media_store_decode_jpeg_strips(const char *path,
                                            MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!strip_buf)
     {
-        heap_caps_free(rgb_buf);
         return ESP_ERR_NO_MEM;
     }
 
-    const uint16_t *src = (const uint16_t *)rgb_buf;
+    const uint16_t *src = (const uint16_t *)s_rgb_buf;
     int src_w = (int)out.width;
     int src_h = (int)out.height;
 
@@ -336,6 +376,5 @@ esp_err_t media_store_decode_jpeg_strips(const char *path,
     }
 
     heap_caps_free(strip_buf);
-    heap_caps_free(rgb_buf);
     return err;
 }
