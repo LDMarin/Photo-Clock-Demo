@@ -1,6 +1,8 @@
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "esp_event.h"
@@ -71,6 +73,14 @@ static void sanitize_name(const char *in, char *out, size_t out_sz)
     }
 }
 
+static bool has_jpeg_ext_web(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot)
+        return false;
+    return (strcasecmp(dot, ".jpg") == 0) || (strcasecmp(dot, ".jpeg") == 0);
+}
+
 static void set_cors_headers(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
@@ -79,6 +89,13 @@ static void set_cors_headers(httpd_req_t *req)
 }
 
 static esp_err_t options_handler(httpd_req_t *req)
+{
+    set_cors_headers(req);
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static esp_err_t favicon_get_handler(httpd_req_t *req)
 {
     set_cors_headers(req);
     httpd_resp_set_status(req, "204 No Content");
@@ -304,6 +321,111 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
+static esp_err_t photos_get_handler(httpd_req_t *req)
+{
+    set_cors_headers(req);
+    httpd_resp_set_type(req, "application/json");
+
+    if (!bsp_spi_lock(pdMS_TO_TICKS(3000)))
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "SPI busy");
+        return ESP_FAIL;
+    }
+
+    DIR *dir = opendir(s_cfg.photo_dir);
+    if (!dir)
+    {
+        bsp_spi_unlock();
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "opendir failed");
+        return ESP_FAIL;
+    }
+
+    httpd_resp_sendstr_chunk(req, "[");
+    bool first = true;
+    struct dirent *ent;
+    char line[256];
+
+    while ((ent = readdir(dir)) != NULL)
+    {
+        if (ent->d_name[0] == '.' || strncmp(ent->d_name, "._", 2) == 0)
+            continue;
+        if (!has_jpeg_ext_web(ent->d_name))
+            continue;
+
+        char full[512];
+        struct stat st = {0};
+        int plen = snprintf(full, sizeof(full), "%s/%s", s_cfg.photo_dir, ent->d_name);
+        long sz = (plen > 0 && (size_t)plen < sizeof(full) && stat(full, &st) == 0)
+                      ? (long)st.st_size
+                      : -1;
+
+        char json_item[576];
+        int n = snprintf(json_item, sizeof(json_item),
+                         "%s{\"name\":\"%s\",\"size\":%ld}",
+                         first ? "" : ",", ent->d_name, sz);
+        if (n > 0 && (size_t)n < sizeof(json_item))
+        {
+            first = false;
+            httpd_resp_send_chunk(req, json_item, n);
+        }
+    }
+
+    closedir(dir);
+    bsp_spi_unlock();
+
+    httpd_resp_send_chunk(req, "]", 1);
+    httpd_resp_send_chunk(req, NULL, 0);
+    return ESP_OK;
+}
+
+static esp_err_t photos_delete_handler(httpd_req_t *req)
+{
+    set_cors_headers(req);
+
+    char query[160] = {0};
+    char raw_name[96] = {0};
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "name", raw_name, sizeof(raw_name)) != ESP_OK)
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Missing name");
+        return ESP_FAIL;
+    }
+
+    if (strstr(raw_name, "..") || strchr(raw_name, '/') || strchr(raw_name, '\\'))
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid name");
+        return ESP_FAIL;
+    }
+
+    char clean[96];
+    sanitize_name(raw_name, clean, sizeof(clean));
+
+    char full[220];
+    snprintf(full, sizeof(full), "%s/%s", s_cfg.photo_dir, clean);
+
+    if (!bsp_spi_lock(pdMS_TO_TICKS(3000)))
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "SPI busy");
+        return ESP_FAIL;
+    }
+    int rc = unlink(full);
+    bsp_spi_unlock();
+
+    if (rc != 0)
+    {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
+        return ESP_FAIL;
+    }
+
+    if (s_cfg.on_photos_changed)
+    {
+        s_cfg.on_photos_changed(s_cfg.user_ctx);
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
 static esp_err_t upload_post_handler(httpd_req_t *req)
 {
     set_cors_headers(req);
@@ -458,25 +580,34 @@ esp_err_t net_web_start(const net_web_config_t *cfg)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     apply_saved_sta_config(false);
     ESP_ERROR_CHECK(esp_wifi_start());
+    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.stack_size = 6144;
-    hcfg.max_uri_handlers = 10;
+    hcfg.max_uri_handlers = 14;
     ESP_ERROR_CHECK(httpd_start(&s_server, &hcfg));
 
     httpd_uri_t u_root = {.uri = "/", .method = HTTP_GET, .handler = root_get_handler};
+    httpd_uri_t u_favicon = {.uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_get_handler};
     httpd_uri_t u_status = {.uri = "/api/status", .method = HTTP_GET, .handler = status_get_handler};
     httpd_uri_t u_wifi_get = {.uri = "/api/wifi", .method = HTTP_GET, .handler = wifi_get_handler};
     httpd_uri_t u_wifi_post = {.uri = "/api/wifi", .method = HTTP_POST, .handler = wifi_post_handler};
     httpd_uri_t u_wifi_opt = {.uri = "/api/wifi", .method = HTTP_OPTIONS, .handler = options_handler};
+    httpd_uri_t u_photos_get = {.uri = "/api/photos", .method = HTTP_GET, .handler = photos_get_handler};
+    httpd_uri_t u_photos_del = {.uri = "/api/photos", .method = HTTP_DELETE, .handler = photos_delete_handler};
+    httpd_uri_t u_photos_opt = {.uri = "/api/photos", .method = HTTP_OPTIONS, .handler = options_handler};
     httpd_uri_t u_upload = {.uri = "/api/upload", .method = HTTP_POST, .handler = upload_post_handler};
     httpd_uri_t u_upload_opt = {.uri = "/api/upload", .method = HTTP_OPTIONS, .handler = options_handler};
 
     httpd_register_uri_handler(s_server, &u_root);
+    httpd_register_uri_handler(s_server, &u_favicon);
     httpd_register_uri_handler(s_server, &u_status);
     httpd_register_uri_handler(s_server, &u_wifi_get);
     httpd_register_uri_handler(s_server, &u_wifi_post);
     httpd_register_uri_handler(s_server, &u_wifi_opt);
+    httpd_register_uri_handler(s_server, &u_photos_get);
+    httpd_register_uri_handler(s_server, &u_photos_del);
+    httpd_register_uri_handler(s_server, &u_photos_opt);
     httpd_register_uri_handler(s_server, &u_upload);
     httpd_register_uri_handler(s_server, &u_upload_opt);
 
