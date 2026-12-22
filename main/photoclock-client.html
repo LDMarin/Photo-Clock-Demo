@@ -47,14 +47,14 @@
         align-items: center;
       }
       main {
-        max-width: 1060px;
+        max-width: 1120px;
         margin: 16px auto;
         padding: 0 14px;
         display: grid;
-        grid-template-columns: 1.25fr 1fr;
+        grid-template-columns: 1.1fr 1.15fr;
         gap: 16px;
       }
-      @media (max-width: 860px) {
+      @media (max-width: 900px) {
         main {
           grid-template-columns: 1fr;
         }
@@ -95,6 +95,11 @@
         border-color: var(--err);
         color: var(--err);
       }
+      button.danger-solid {
+        background: var(--err);
+        border-color: var(--err);
+        color: #fff;
+      }
       button:disabled {
         opacity: 0.5;
         cursor: not-allowed;
@@ -105,7 +110,8 @@
         align-items: center;
         gap: 10px;
       }
-      .crop-box {
+      .crop-box,
+      .preview-frame {
         position: relative;
         width: 172px;
         height: 320px;
@@ -113,6 +119,8 @@
         border: 2px solid var(--acc);
         border-radius: 6px;
         background: #050709;
+      }
+      .crop-box {
         touch-action: none;
         cursor: grab;
       }
@@ -127,6 +135,18 @@
         user-select: none;
         -webkit-user-drag: none;
         max-width: none;
+      }
+      .preview-frame {
+        border-color: var(--line);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .preview-frame img {
+        width: 172px;
+        height: 320px;
+        object-fit: cover;
+        display: none;
       }
       .controls {
         width: 100%;
@@ -150,6 +170,40 @@
       .meter .err {
         color: var(--err);
       }
+      .tabs {
+        display: flex;
+        gap: 6px;
+        border-bottom: 1px solid var(--line);
+        padding-bottom: 10px;
+        margin-bottom: 12px;
+      }
+      .tab-btn {
+        background: #0d1117;
+        border-color: var(--line);
+        color: var(--muted);
+      }
+      .tab-btn.active {
+        background: #212830;
+        border-color: var(--acc);
+        color: var(--ink);
+      }
+      .tab-pane {
+        display: none;
+      }
+      .tab-pane.active {
+        display: block;
+      }
+      .photos-grid {
+        display: grid;
+        grid-template-columns: 1fr 184px;
+        gap: 12px;
+        align-items: start;
+      }
+      @media (max-width: 640px) {
+        .photos-grid {
+          grid-template-columns: 1fr;
+        }
+      }
       ul.files {
         list-style: none;
         margin: 0;
@@ -157,7 +211,7 @@
         display: flex;
         flex-direction: column;
         gap: 6px;
-        max-height: 300px;
+        max-height: 360px;
         overflow: auto;
       }
       ul.files li {
@@ -169,21 +223,20 @@
         border: 1px solid var(--line);
         border-radius: 7px;
         font-size: 13px;
+        cursor: pointer;
+      }
+      ul.files li.selected {
+        border-color: var(--acc);
+        background: #1d2633;
+      }
+      .file-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .meta {
         color: var(--muted);
         font-size: 12px;
-      }
-      pre.log {
-        background: #0d1117;
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 10px;
-        font-size: 12px;
-        max-height: 160px;
-        overflow: auto;
-        margin: 10px 0 0;
-        white-space: pre-wrap;
       }
       .pill {
         font-size: 12px;
@@ -196,6 +249,58 @@
         color: var(--ok);
         border-color: var(--ok);
       }
+      .toast {
+        font-size: 12px;
+        color: var(--muted);
+        max-width: 340px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .danger-box {
+        border: 1px solid rgba(248, 81, 73, 0.45);
+        border-radius: 8px;
+        padding: 12px;
+        margin-bottom: 12px;
+        background: rgba(248, 81, 73, 0.06);
+      }
+      .log-bar {
+        max-width: 1120px;
+        margin: 0 auto 20px;
+        padding: 0 14px;
+      }
+      pre.log {
+        background: #0d1117;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px;
+        font-size: 12px;
+        max-height: 190px;
+        overflow: auto;
+        margin: 8px 0 0;
+        white-space: pre-wrap;
+      }
+      .modal-backdrop {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.7);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        z-index: 50;
+      }
+      .modal-backdrop.open {
+        display: flex;
+      }
+      .modal {
+        width: 100%;
+        max-width: 440px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px;
+      }
     </style>
   </head>
   <body>
@@ -203,13 +308,14 @@
       <div class="row">
         <strong>PhotoClock C5</strong>
         <span id="connPill" class="pill">Disconnected</span>
+        <span id="toast" class="toast">Ready</span>
       </div>
       <div class="row">
         <input
           id="baseUrl"
           type="text"
           value="http://192.168.1.86"
-          style="width: 190px"
+          style="width: 185px"
           placeholder="http://192.168.1.86"
         />
         <button id="refreshBtn" class="sec">Refresh</button>
@@ -276,28 +382,55 @@
         </div>
       </section>
 
-      <div style="display: flex; flex-direction: column; gap: 16px">
-        <section class="card">
+      <section class="card">
+        <div class="tabs" role="tablist">
+          <button class="tab-btn active" data-tab="photos">SD Photos</button>
+          <button class="tab-btn" data-tab="wifi">Wi-Fi</button>
+          <button class="tab-btn" data-tab="danger">Danger Zone</button>
+        </div>
+
+        <div id="pane-photos" class="tab-pane active">
           <div
             class="row"
             style="justify-content: space-between; margin-bottom: 8px"
           >
-            <h2 style="margin: 0">SD Photos</h2>
+            <span id="photosSummary" class="meta">0 photos</span>
             <button id="loadPhotosBtn" class="sec">List</button>
           </div>
-          <ul id="fileList" class="files">
-            <li class="meta">
-              Click List to load /sdcard/photos (requires GET /api/photos).
-            </li>
-          </ul>
-        </section>
+          <div class="photos-grid">
+            <ul id="fileList" class="files">
+              <li class="meta">Loading...</li>
+            </ul>
+            <div
+              style="
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                gap: 6px;
+              "
+            >
+              <div class="preview-frame">
+                <img id="sdPreviewImg" alt="Selected SD photo preview" />
+                <span
+                  id="sdPreviewHint"
+                  class="meta"
+                  style="padding: 8px; text-align: center"
+                  >Click a photo to preview</span
+                >
+              </div>
+              <span id="sdPreviewMeta" class="meta" style="text-align: center"
+                >—</span
+              >
+            </div>
+          </div>
+        </div>
 
-        <section class="card">
+        <div id="pane-wifi" class="tab-pane">
           <h2>Router Wi-Fi (NVS)</h2>
-          <div id="wifiStatus" class="meta" style="margin-bottom: 8px">
+          <div id="wifiStatus" class="meta" style="margin-bottom: 10px">
             Checking...
           </div>
-          <div class="row" style="margin-bottom: 8px">
+          <div class="row" style="margin-bottom: 10px">
             <input
               id="ssidInput"
               type="text"
@@ -312,28 +445,130 @@
             />
           </div>
           <button id="saveWifiBtn" class="sec">Save & Connect STA</button>
-        </section>
+        </div>
 
-        <section class="card">
-          <h2>Log</h2>
-          <pre id="log" class="log"></pre>
-        </section>
-      </div>
+        <div id="pane-danger" class="tab-pane">
+          <div class="danger-box">
+            <h2 style="color: var(--err)">Erase All Photos</h2>
+            <p class="meta" style="margin: 0 0 10px">
+              Deletes every JPEG in <code>/sdcard/photos</code> and reloads the
+              slideshow playlist.
+            </p>
+            <button id="openErasePhotosBtn" class="danger">
+              Erase All Photos…
+            </button>
+          </div>
+          <div class="danger-box">
+            <h2 style="color: var(--err)">Reset Wi-Fi NVS</h2>
+            <p class="meta" style="margin: 0 0 10px">
+              Clears <code>wifi_cfg</code> from NVS and disconnects STA. You
+              will need the <code>PhotoClock-C5</code> AP
+              (<code>192.168.4.1</code>) to reconfigure.
+            </p>
+            <button id="openResetWifiBtn" class="danger">
+              Reset Wi-Fi NVS…
+            </button>
+          </div>
+        </div>
+      </section>
     </main>
+
+    <div class="log-bar">
+      <div class="card" style="padding: 10px 14px">
+        <div class="row" style="justify-content: space-between">
+          <button id="toggleLogBtn" class="sec">Show Log</button>
+          <div class="row">
+            <span id="logCount" class="meta">0 entries</span>
+            <button id="clearLogBtn" class="sec">Clear</button>
+          </div>
+        </div>
+        <pre id="log" class="log" style="display: none"></pre>
+      </div>
+    </div>
+
+    <div
+      id="modalBackdrop"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div class="modal">
+        <h2 id="modalTitle" style="color: var(--err)">Confirm Action</h2>
+        <p
+          id="modalBody"
+          class="meta"
+          style="margin: 0 0 12px; font-size: 13px; color: var(--ink)"
+        ></p>
+        <div style="margin-bottom: 12px">
+          <label
+            class="meta"
+            for="modalConfirmInput"
+            style="display: block; margin-bottom: 6px"
+          >
+            Type <strong id="modalKeyword">DELETE</strong> to confirm:
+          </label>
+          <input
+            id="modalConfirmInput"
+            type="text"
+            style="width: 100%"
+            autocomplete="off"
+          />
+        </div>
+        <div class="row" style="justify-content: flex-end">
+          <button id="modalCancelBtn" class="sec">Cancel</button>
+          <button id="modalConfirmBtn" class="danger-solid" disabled>
+            Confirm
+          </button>
+        </div>
+      </div>
+    </div>
 
     <script>
       const W = 172,
         H = 320,
         MAX_BYTES = 180 * 1024;
       const $ = (id) => document.getElementById(id);
-      const log = (msg) => {
+      const apiBase = () => $("baseUrl").value.trim().replace(/\/+$/, "");
+
+      let logEntries = 0;
+      function log(msg) {
+        logEntries++;
         const el = $("log");
         el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
         el.scrollTop = el.scrollHeight;
-      };
-      const apiBase = () => $("baseUrl").value.trim().replace(/\/+$/, "");
+        $("logCount").textContent = `${logEntries} entries`;
+        $("toast").textContent = msg;
+      }
 
-      let imgEl = $("previewImg");
+      // Tabs
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.onclick = () => {
+          document
+            .querySelectorAll(".tab-btn")
+            .forEach((b) => b.classList.toggle("active", b === btn));
+          document
+            .querySelectorAll(".tab-pane")
+            .forEach((p) =>
+              p.classList.toggle("active", p.id === `pane-${btn.dataset.tab}`),
+            );
+        };
+      });
+
+      // Collapsible log
+      $("toggleLogBtn").onclick = () => {
+        const el = $("log");
+        const hidden = el.style.display === "none";
+        el.style.display = hidden ? "block" : "none";
+        $("toggleLogBtn").textContent = hidden ? "Hide Log" : "Show Log";
+      };
+      $("clearLogBtn").onclick = () => {
+        $("log").textContent = "";
+        logEntries = 0;
+        $("logCount").textContent = "0 entries";
+      };
+
+      // Cropper state
+      const imgEl = $("previewImg");
       let srcW = 0,
         srcH = 0,
         rotDeg = 0,
@@ -348,20 +583,15 @@
       function baseScale() {
         const rw = rotDeg % 180 === 0 ? srcW : srcH;
         const rh = rotDeg % 180 === 0 ? srcH : srcW;
-        if (!rw || !rh) return 1;
-        return Math.max(W / rw, H / rh);
+        return !rw || !rh ? 1 : Math.max(W / rw, H / rh);
       }
 
       function clampPan() {
         const s = baseScale() * zoom;
         const rw = rotDeg % 180 === 0 ? srcW : srcH;
         const rh = rotDeg % 180 === 0 ? srcH : srcW;
-        const dw = rw * s,
-          dh = rh * s;
-        const minX = Math.min(0, W - dw),
-          minY = Math.min(0, H - dh);
-        panX = Math.min(0, Math.max(minX, panX));
-        panY = Math.min(0, Math.max(minY, panY));
+        panX = Math.min(0, Math.max(Math.min(0, W - rw * s), panX));
+        panY = Math.min(0, Math.max(Math.min(0, H - rh * s), panY));
       }
 
       function applyTransform() {
@@ -405,9 +635,8 @@
         meterTimer = setTimeout(async () => {
           const q = parseFloat($("qualityRange").value);
           $("qVal").textContent = q.toFixed(2);
-          const canvas = renderCanvas();
           const blob = await new Promise((res) =>
-            canvas.toBlob(res, "image/jpeg", q),
+            renderCanvas().toBlob(res, "image/jpeg", q),
           );
           lastBlob = blob;
           const meter = $("sizeMeter");
@@ -423,10 +652,9 @@
         }, 120);
       }
 
-      $("fileInput").addEventListener("change", async (e) => {
+      $("fileInput").addEventListener("change", (e) => {
         const f = e.target.files[0];
         if (!f) return;
-        const url = URL.createObjectURL(f);
         imgEl.onload = () => {
           srcW = imgEl.naturalWidth;
           srcH = imgEl.naturalHeight;
@@ -441,7 +669,7 @@
           $("outName").value = stem.slice(0, 32) + ".jpg";
           applyTransform();
         };
-        imgEl.src = url;
+        imgEl.src = URL.createObjectURL(f);
       });
 
       $("rotLeft").onclick = () => {
@@ -484,18 +712,19 @@
 
       $("uploadBtn").onclick = async () => {
         if (!lastBlob) return;
-        const name = encodeURIComponent(
-          $("outName").value.trim() || "photo.jpg",
-        );
+        const name = $("outName").value.trim() || "photo.jpg";
         $("uploadBtn").disabled = true;
         try {
-          const res = await fetch(`${apiBase()}/api/upload?name=${name}`, {
-            method: "POST",
-            body: lastBlob,
-          });
+          const res = await fetch(
+            `${apiBase()}/api/upload?name=${encodeURIComponent(name)}`,
+            { method: "POST", body: lastBlob },
+          );
           const txt = await res.text();
-          log(`Upload ${res.status}: ${txt}`);
-          if (res.ok) loadPhotos();
+          log(`Upload ${name}: ${res.status} ${txt}`);
+          if (res.ok) {
+            previewCache.delete(name);
+            loadPhotos();
+          }
         } catch (err) {
           log(`Upload error: ${err.message}`);
         } finally {
@@ -503,6 +732,97 @@
         }
       };
 
+      // SD Photos + Preview cache
+      const previewCache = new Map();
+      let selectedPhoto = null;
+
+      async function selectPhotoPreview(name, size) {
+        selectedPhoto = name;
+        document.querySelectorAll("#fileList li[data-name]").forEach((li) => {
+          li.classList.toggle("selected", li.dataset.name === name);
+        });
+        const img = $("sdPreviewImg");
+        const hint = $("sdPreviewHint");
+        const meta = $("sdPreviewMeta");
+        meta.textContent = `${name} (${(size / 1024).toFixed(1)} KB)`;
+
+        const key = `${name}:${size}`;
+        if (previewCache.has(key)) {
+          img.src = previewCache.get(key);
+          img.style.display = "block";
+          hint.style.display = "none";
+          return;
+        }
+        try {
+          const res = await fetch(
+            `${apiBase()}/api/photo?name=${encodeURIComponent(name)}`,
+          );
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          previewCache.set(key, url);
+          img.src = url;
+          img.style.display = "block";
+          hint.style.display = "none";
+        } catch (err) {
+          img.style.display = "none";
+          hint.style.display = "block";
+          hint.textContent = `Preview failed: ${err.message}`;
+        }
+      }
+
+      async function loadPhotos() {
+        const list = $("fileList");
+        try {
+          const res = await fetch(`${apiBase()}/api/photos`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const files = await res.json();
+          const totalBytes = files.reduce(
+            (acc, f) => acc + (f.size > 0 ? f.size : 0),
+            0,
+          );
+          $("photosSummary").textContent =
+            `${files.length} photo(s) · ${(totalBytes / 1024).toFixed(1)} KB`;
+          list.innerHTML = "";
+          if (!files.length) {
+            list.innerHTML = `<li class="meta">No JPEGs found in /sdcard/photos.</li>`;
+            $("sdPreviewImg").style.display = "none";
+            $("sdPreviewHint").style.display = "block";
+            $("sdPreviewHint").textContent = "No photo selected";
+            $("sdPreviewMeta").textContent = "—";
+            return;
+          }
+          for (const f of files) {
+            const li = document.createElement("li");
+            li.dataset.name = f.name;
+            if (f.name === selectedPhoto) li.classList.add("selected");
+            const kb = f.size >= 0 ? `${(f.size / 1024).toFixed(1)} KB` : "";
+            li.innerHTML = `<span class="file-name" title="${f.name}">${f.name}</span><span class="meta">${kb}</span>`;
+            const del = document.createElement("button");
+            del.className = "danger";
+            del.textContent = "Delete";
+            del.onclick = async (ev) => {
+              ev.stopPropagation();
+              const r = await fetch(
+                `${apiBase()}/api/photos?name=${encodeURIComponent(f.name)}`,
+                { method: "DELETE" },
+              );
+              log(`Delete ${f.name}: ${r.status} ${await r.text()}`);
+              if (r.ok) {
+                if (selectedPhoto === f.name) selectedPhoto = null;
+                loadPhotos();
+              }
+            };
+            li.appendChild(del);
+            li.onclick = () => selectPhotoPreview(f.name, f.size);
+            list.appendChild(li);
+          }
+        } catch (err) {
+          list.innerHTML = `<li class="meta">List error: ${err.message}</li>`;
+        }
+      }
+
+      // Status & Wi-Fi
       async function loadStatusAndWifi() {
         try {
           const [stRes, wfRes] = await Promise.all([
@@ -524,48 +844,6 @@
         }
       }
 
-      async function loadPhotos() {
-        const list = $("fileList");
-        try {
-          const res = await fetch(`${apiBase()}/api/photos`);
-          if (!res.ok) {
-            list.innerHTML = `<li class="meta">GET /api/photos returned ${res.status} (add endpoint to net_web.c).</li>`;
-            return;
-          }
-          const data = await res.json();
-          const files = Array.isArray(data) ? data : data.files || [];
-          if (!files.length) {
-            list.innerHTML = `<li class="meta">No JPEGs found in /sdcard/photos.</li>`;
-            return;
-          }
-          list.innerHTML = "";
-          for (const f of files) {
-            const name = typeof f === "string" ? f : f.name;
-            const size =
-              typeof f === "object" && f.size != null
-                ? `${(f.size / 1024).toFixed(1)} KB`
-                : "";
-            const li = document.createElement("li");
-            li.innerHTML = `<span>${name} <span class="meta">${size}</span></span>`;
-            const del = document.createElement("button");
-            del.className = "danger";
-            del.textContent = "Delete";
-            del.onclick = async () => {
-              const r = await fetch(
-                `${apiBase()}/api/photos?name=${encodeURIComponent(name)}`,
-                { method: "DELETE" },
-              );
-              log(`Delete ${name}: ${r.status} ${await r.text()}`);
-              if (r.ok) loadPhotos();
-            };
-            li.appendChild(del);
-            list.appendChild(li);
-          }
-        } catch (err) {
-          list.innerHTML = `<li class="meta">List error: ${err.message}</li>`;
-        }
-      }
-
       $("saveWifiBtn").onclick = async () => {
         const ssid = $("ssidInput").value.trim();
         const password = $("passInput").value;
@@ -576,12 +854,74 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ssid, password }),
           });
-          log(`Wi-Fi save ${res.status}: ${await res.text()}`);
+          log(`Wi-Fi save: ${res.status} ${await res.text()}`);
           setTimeout(loadStatusAndWifi, 2500);
         } catch (err) {
           log(`Wi-Fi save error: ${err.message}`);
         }
       };
+
+      // Confirmation modals for Danger Zone
+      let pendingModalAction = null;
+      function openModal({ title, body, keyword, confirmLabel, action }) {
+        $("modalTitle").textContent = title;
+        $("modalBody").textContent = body;
+        $("modalKeyword").textContent = keyword;
+        $("modalConfirmBtn").textContent = confirmLabel;
+        $("modalConfirmInput").value = "";
+        $("modalConfirmBtn").disabled = true;
+        pendingModalAction = action;
+        $("modalBackdrop").classList.add("open");
+        $("modalConfirmInput").focus();
+      }
+      function closeModal() {
+        $("modalBackdrop").classList.remove("open");
+        pendingModalAction = null;
+      }
+      $("modalConfirmInput").oninput = (e) => {
+        $("modalConfirmBtn").disabled =
+          e.target.value.trim() !== $("modalKeyword").textContent;
+      };
+      $("modalCancelBtn").onclick = closeModal;
+      $("modalConfirmBtn").onclick = async () => {
+        const fn = pendingModalAction;
+        closeModal();
+        if (fn) await fn();
+      };
+
+      $("openErasePhotosBtn").onclick = () =>
+        openModal({
+          title: "Erase All Photos?",
+          body: "This permanently deletes every JPEG stored in /sdcard/photos.",
+          keyword: "ERASE",
+          confirmLabel: "Erase All",
+          action: async () => {
+            const res = await fetch(`${apiBase()}/api/photos/clear`, {
+              method: "POST",
+            });
+            log(`Erase all: ${res.status} ${await res.text()}`);
+            previewCache.clear();
+            selectedPhoto = null;
+            loadPhotos();
+          },
+        });
+
+      $("openResetWifiBtn").onclick = () =>
+        openModal({
+          title: "Reset Wi-Fi NVS?",
+          body: "This clears wifi_cfg from NVS and drops STA. Reconnect to PhotoClock-C5 (192.168.4.1) to set a new router.",
+          keyword: "RESET",
+          confirmLabel: "Reset NVS",
+          action: async () => {
+            const res = await fetch(`${apiBase()}/api/wifi`, {
+              method: "DELETE",
+            });
+            log(`Wi-Fi reset: ${res.status} ${await res.text()}`);
+            $("ssidInput").value = "";
+            $("passInput").value = "";
+            loadStatusAndWifi();
+          },
+        });
 
       $("refreshBtn").onclick = () => {
         loadStatusAndWifi();
