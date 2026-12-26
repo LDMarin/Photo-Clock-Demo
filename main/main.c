@@ -8,6 +8,7 @@
 #include "bsp_c5_lcd.h"
 #include "net_web.h"
 #include "slideshow.h"
+#include "ui_clock_hud.h"
 
 static const char *TAG = "app_main";
 
@@ -61,6 +62,9 @@ void app_main(void)
 
     bsp_handles_t handles = {0};
     ESP_ERROR_CHECK(bsp_c5_lcd_init(&handles));
+
+    ui_clock_hud_set_panel(handles.panel);
+    ESP_ERROR_CHECK(ui_clock_hud_init());
 
     if (!handles.sd_mounted)
     {

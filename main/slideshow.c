@@ -12,6 +12,7 @@
 #include "bsp_c5_lcd.h"
 #include "media_store.h"
 #include "slideshow.h"
+#include "ui_clock_hud.h"
 
 static const char *TAG = "slideshow";
 
@@ -176,6 +177,7 @@ void slideshow_task(void *arg)
             {
                 ESP_LOGI(TAG, "Displayed %s (heap %u -> %u)",
                          path, (unsigned)heap_before, (unsigned)heap_after);
+                ui_clock_hud_raise_or_redraw();
                 displayed = true;
             }
         }
@@ -198,6 +200,7 @@ void slideshow_task(void *arg)
         {
             uint32_t step = (interval_ms - elapsed > 250) ? 250 : (interval_ms - elapsed);
             vTaskDelay(pdMS_TO_TICKS(step));
+            ui_clock_hud_tick();
 
             bool pending_reload = false;
             if (xSemaphoreTake(ctx->lock, pdMS_TO_TICKS(50)) == pdTRUE)
