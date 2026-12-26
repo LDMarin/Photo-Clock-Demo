@@ -16,6 +16,8 @@
 
 static const char *TAG = "slideshow";
 
+#define HUD_RESERVE_H 36
+
 static esp_err_t lcd_strip_cb(int x,
                               int y,
                               int width,
@@ -24,16 +26,34 @@ static esp_err_t lcd_strip_cb(int x,
                               void *user_ctx)
 {
     esp_lcd_panel_handle_t panel = (esp_lcd_panel_handle_t)user_ctx;
-    if (!panel || !pixels)
+    if (!panel || !pixels || width <= 0 || height <= 0)
     {
         return ESP_ERR_INVALID_ARG;
     }
+
+    int y_draw = y;
+    int h_draw = height;
+    const uint16_t *px_draw = pixels;
+
+    if (y_draw < HUD_RESERVE_H)
+    {
+        int skip_rows = HUD_RESERVE_H - y_draw;
+        if (skip_rows >= h_draw)
+        {
+            /* Entire strip sits inside the clock HUD band; leave it untouched. */
+            return ESP_OK;
+        }
+        px_draw += (size_t)skip_rows * (size_t)width;
+        y_draw = HUD_RESERVE_H;
+        h_draw -= skip_rows;
+    }
+
     if (!bsp_spi_lock(pdMS_TO_TICKS(2000)))
     {
         return ESP_ERR_TIMEOUT;
     }
 
-    esp_err_t err = esp_lcd_panel_draw_bitmap(panel, x, y, x + width, y + height, pixels);
+    esp_err_t err = esp_lcd_panel_draw_bitmap(panel, x, y_draw, x + width, y_draw + h_draw, px_draw);
     if (err == ESP_OK)
     {
         err = bsp_lcd_wait_trans_done(pdMS_TO_TICKS(1000));
@@ -177,7 +197,7 @@ void slideshow_task(void *arg)
             {
                 ESP_LOGI(TAG, "Displayed %s (heap %u -> %u)",
                          path, (unsigned)heap_before, (unsigned)heap_after);
-                ui_clock_hud_raise_or_redraw();
+                // ui_clock_hud_raise_or_redraw();
                 displayed = true;
             }
         }

@@ -242,10 +242,11 @@ static esp_err_t render_and_blit_locked(void)
     /* Status dot pinned to top-right */
     draw_dot(HUD_W - 11, HUD_H / 2 - 1, 4, dot_color);
 
-    (void)bsp_lcd_wait_trans_done(pdMS_TO_TICKS(1000));
+    (void)bsp_lcd_wait_trans_done(pdMS_TO_TICKS(250));
     esp_err_t err = esp_lcd_panel_draw_bitmap(panel, 0, 0, HUD_W, HUD_H, s_band_buf);
     if (err == ESP_OK)
     {
+        err = bsp_lcd_wait_trans_done(pdMS_TO_TICKS(250));
         s_last_min = valid_time ? tm_local.tm_min : -1;
         s_last_state = net_state;
         s_last_valid_time = valid_time;
@@ -267,9 +268,11 @@ esp_err_t ui_clock_hud_init(void)
 
     if (!s_band_buf)
     {
-        s_band_buf = heap_caps_malloc(
+        s_band_buf = heap_caps_aligned_calloc(
+            64,
+            1,
             HUD_W * HUD_H * sizeof(uint16_t),
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
         ESP_RETURN_ON_FALSE(s_band_buf != NULL, ESP_ERR_NO_MEM, TAG, "No RAM for clock HUD");
     }
 

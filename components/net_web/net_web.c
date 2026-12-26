@@ -16,6 +16,7 @@
 #include "net_web.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "ui_clock_hud.h"
 
 static const char *TAG = "net_web";
 
@@ -220,6 +221,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START)
     {
+        ui_clock_hud_set_net_state(UI_CLOCK_NET_OFFLINE);
+        ui_clock_hud_raise_or_redraw();
         if (s_saved_ssid[0] != '\0')
         {
             esp_wifi_connect();
@@ -229,6 +232,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     {
         s_sta_connected = false;
         snprintf(s_sta_ip, sizeof(s_sta_ip), "0.0.0.0");
+        ui_clock_hud_set_net_state(UI_CLOCK_NET_OFFLINE);
+        ui_clock_hud_raise_or_redraw();
         if (s_saved_ssid[0] != '\0' && s_sta_retry < STA_MAX_RETRY)
         {
             s_sta_retry++;
@@ -245,6 +250,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         s_sta_connected = true;
         snprintf(s_sta_ip, sizeof(s_sta_ip), IPSTR, IP2STR(&ev->ip_info.ip));
         ESP_LOGI(TAG, "STA IP: %s", s_sta_ip);
+        ui_clock_hud_set_net_state(UI_CLOCK_NET_SYNCING);
+        ui_clock_hud_start_sntp_if_needed();
+        ui_clock_hud_raise_or_redraw();
         if (s_wifi_events)
             xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
     }
@@ -321,6 +329,8 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
     strlcpy(s_saved_ssid, ssid, sizeof(s_saved_ssid));
     s_sta_connected = false;
     snprintf(s_sta_ip, sizeof(s_sta_ip), "0.0.0.0");
+    ui_clock_hud_set_net_state(UI_CLOCK_NET_OFFLINE);
+    ui_clock_hud_raise_or_redraw();
 
     wifi_config_t sta_cfg = {0};
     strlcpy((char *)sta_cfg.sta.ssid, ssid, sizeof(sta_cfg.sta.ssid));
@@ -363,6 +373,8 @@ static esp_err_t wifi_delete_handler(httpd_req_t *req)
     s_saved_ssid[0] = '\0';
     s_sta_connected = false;
     snprintf(s_sta_ip, sizeof(s_sta_ip), "0.0.0.0");
+    ui_clock_hud_set_net_state(UI_CLOCK_NET_OFFLINE);
+    ui_clock_hud_raise_or_redraw();
 
     wifi_config_t empty_sta = {0};
     esp_wifi_set_config(WIFI_IF_STA, &empty_sta);
