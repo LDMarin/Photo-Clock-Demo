@@ -10,6 +10,16 @@ extern "C"
 {
 #endif
 
+    typedef enum
+    {
+        NET_WEB_DISPLAY_SLIDESHOW = 0,
+        NET_WEB_DISPLAY_STATIC = 1,
+    } net_web_display_mode_t;
+
+    typedef void (*net_web_display_cb_t)(net_web_display_mode_t mode,
+                                         const char *static_photo,
+                                         void *user_ctx);
+
     typedef struct
     {
         const char *photo_dir;        /* e.g. "/sdcard/photos" */
@@ -19,6 +29,7 @@ extern "C"
         bool default_shuffle;
         void (*on_config_changed)(uint32_t interval_ms, bool shuffle, void *user_ctx);
         void (*on_photos_changed)(void *user_ctx);
+        net_web_display_cb_t on_display_changed;
         void *user_ctx;
     } net_web_config_t;
 

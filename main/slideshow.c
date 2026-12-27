@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -63,6 +64,69 @@ static esp_err_t lcd_strip_cb(int x,
     return err;
 }
 
+static void clear_body_black(esp_lcd_panel_handle_t panel)
+{
+    const int strip_h = 16;
+    const size_t pixels = (size_t)BSP_LCD_H_RES * (size_t)strip_h;
+    uint16_t *buf = heap_caps_calloc(pixels, sizeof(uint16_t),
+                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (!buf)
+    {
+        ESP_LOGW(TAG, "clear_body_black: DMA alloc failed");
+        return;
+    }
+
+    ESP_LOGI(TAG, "Clearing body y=%d..%d to black", HUD_RESERVE_H, BSP_LCD_V_RES);
+    for (int y = HUD_RESERVE_H; y < BSP_LCD_V_RES; y += strip_h)
+    {
+        int h = (y + strip_h > BSP_LCD_V_RES) ? (BSP_LCD_V_RES - y) : strip_h;
+        esp_err_t err = lcd_strip_cb(0, y, BSP_LCD_H_RES, h, buf, panel);
+        if (err != ESP_OK)
+        {
+            ESP_LOGW(TAG, "clear_body_black strip y=%d failed: %s", y, esp_err_to_name(err));
+            break;
+        }
+    }
+
+    heap_caps_free(buf);
+}
+
+static bool display_jpeg_path(esp_lcd_panel_handle_t panel, const char *path)
+{
+    size_t heap_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    media_image_info_t info = {0};
+    esp_err_t probe_err = media_store_probe_jpeg(path, &info);
+    if (probe_err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Skip %s: probe failed (%s)", path, esp_err_to_name(probe_err));
+        return false;
+    }
+    if (info.width != BSP_LCD_H_RES || info.height != BSP_LCD_V_RES)
+    {
+        ESP_LOGW(TAG, "Skip %s: expected %dx%d portrait, got %dx%d",
+                 path, BSP_LCD_H_RES, BSP_LCD_V_RES, info.width, info.height);
+        return false;
+    }
+
+    esp_err_t dec_err = media_store_decode_jpeg_strips(path,
+                                                       BSP_LCD_H_RES, /* 172 */
+                                                       BSP_LCD_V_RES, /* 320 */
+                                                       16,
+                                                       true,
+                                                       lcd_strip_cb,
+                                                       panel);
+    size_t heap_after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (dec_err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Skip %s: %s", path, esp_err_to_name(dec_err));
+        return false;
+    }
+
+    ESP_LOGI(TAG, "Displayed %s (heap %u -> %u)",
+             path, (unsigned)heap_before, (unsigned)heap_after);
+    return true;
+}
+
 static void build_order(size_t count, bool shuffle, size_t *order, size_t *pos)
 {
     for (size_t i = 0; i < count; i++)
@@ -100,6 +164,30 @@ void slideshow_request_reload(slideshow_ctx_t *ctx, uint32_t interval_ms, bool s
     }
 }
 
+void slideshow_set_display_mode(slideshow_ctx_t *ctx,
+                                net_web_display_mode_t mode,
+                                const char *static_photo)
+{
+    if (!ctx || !ctx->lock)
+    {
+        return;
+    }
+    if (xSemaphoreTake(ctx->lock, pdMS_TO_TICKS(500)) == pdTRUE)
+    {
+        ctx->display_mode = mode;
+        if (static_photo)
+        {
+            snprintf(ctx->static_photo, sizeof(ctx->static_photo), "%s", static_photo);
+        }
+        else
+        {
+            ctx->static_photo[0] = '\0';
+        }
+        ctx->reload_requested = true;
+        xSemaphoreGive(ctx->lock);
+    }
+}
+
 void slideshow_task(void *arg)
 {
     slideshow_ctx_t *ctx = (slideshow_ctx_t *)arg;
@@ -108,20 +196,36 @@ void slideshow_task(void *arg)
     size_t order_cap = 0;
     size_t pos = 0;
     bool prev_shuffle = false;
+    bool cleared_empty = false;
+    net_web_display_mode_t prev_mode = NET_WEB_DISPLAY_SLIDESHOW;
+    char prev_static_photo[96] = {0};
 
     while (true)
     {
         uint32_t interval_ms = 10000;
         bool shuffle = false;
         bool reload = false;
+        net_web_display_mode_t display_mode = NET_WEB_DISPLAY_SLIDESHOW;
+        char static_photo[96] = {0};
 
         if (xSemaphoreTake(ctx->lock, pdMS_TO_TICKS(200)) == pdTRUE)
         {
             interval_ms = ctx->interval_ms;
             shuffle = ctx->shuffle;
+            display_mode = ctx->display_mode;
+            snprintf(static_photo, sizeof(static_photo), "%s", ctx->static_photo);
             reload = ctx->reload_requested;
             ctx->reload_requested = false;
             xSemaphoreGive(ctx->lock);
+        }
+
+        bool display_changed = (display_mode != prev_mode) ||
+                               (strcmp(static_photo, prev_static_photo) != 0);
+        if (display_changed)
+        {
+            cleared_empty = false;
+            prev_mode = display_mode;
+            snprintf(prev_static_photo, sizeof(prev_static_photo), "%s", static_photo);
         }
 
         if (playlist.count == 0 || reload)
@@ -134,9 +238,16 @@ void slideshow_task(void *arg)
             {
                 ESP_LOGW(TAG, "No JPEGs in %s (%s); retrying",
                          ctx->root_dir, esp_err_to_name(scan_err));
+                if (!cleared_empty)
+                {
+                    clear_body_black(ctx->panel);
+                    cleared_empty = true;
+                }
+                ui_clock_hud_tick();
                 vTaskDelay(pdMS_TO_TICKS(3000));
                 continue;
             }
+            cleared_empty = false;
 
             if (playlist.count > order_cap)
             {
@@ -162,59 +273,54 @@ void slideshow_task(void *arg)
             prev_shuffle = shuffle;
         }
 
-        size_t idx = order[pos];
-        const char *path = playlist.paths[idx];
-        size_t heap_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
         bool displayed = false;
+        if (display_mode == NET_WEB_DISPLAY_STATIC)
+        {
+            if (static_photo[0] != '\0')
+            {
+                char static_path[256] = {0};
+                snprintf(static_path, sizeof(static_path), "%s/%s", ctx->root_dir, static_photo);
+                displayed = display_jpeg_path(ctx->panel, static_path);
+            }
 
-        media_image_info_t info = {0};
-        esp_err_t probe_err = media_store_probe_jpeg(path, &info);
-        if (probe_err != ESP_OK)
-        {
-            ESP_LOGW(TAG, "Skip %s: probe failed (%s)", path, esp_err_to_name(probe_err));
-        }
-        else if (info.width != BSP_LCD_H_RES || info.height != BSP_LCD_V_RES)
-        {
-            ESP_LOGW(TAG, "Skip %s: expected %dx%d portrait, got %dx%d",
-                     path, BSP_LCD_H_RES, BSP_LCD_V_RES, info.width, info.height);
+            if (!displayed && !cleared_empty)
+            {
+                clear_body_black(ctx->panel);
+                cleared_empty = true;
+            }
+            else if (displayed)
+            {
+                cleared_empty = false;
+            }
         }
         else
         {
-            esp_err_t dec_err = media_store_decode_jpeg_strips(path,
-                                                               BSP_LCD_H_RES, /* 172 */
-                                                               BSP_LCD_V_RES, /* 320 */
-                                                               16,
-                                                               true,
-                                                               lcd_strip_cb,
-                                                               ctx->panel);
-            size_t heap_after = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+            size_t idx = order[pos];
+            const char *path = playlist.paths[idx];
+            displayed = display_jpeg_path(ctx->panel, path);
 
-            if (dec_err != ESP_OK)
+            pos = (pos + 1) % playlist.count;
+            if (pos == 0 && shuffle && playlist.count > 1)
             {
-                ESP_LOGW(TAG, "Skip %s: %s", path, esp_err_to_name(dec_err));
+                build_order(playlist.count, true, order, &pos);
             }
-            else
-            {
-                ESP_LOGI(TAG, "Displayed %s (heap %u -> %u)",
-                         path, (unsigned)heap_before, (unsigned)heap_after);
-                // ui_clock_hud_raise_or_redraw();
-                displayed = true;
-            }
-        }
-
-        pos = (pos + 1) % playlist.count;
-        if (pos == 0 && shuffle && playlist.count > 1)
-        {
-            build_order(playlist.count, true, order, &pos);
         }
 
         if (!displayed)
         {
-            vTaskDelay(pdMS_TO_TICKS(1000));
+            if (display_mode == NET_WEB_DISPLAY_STATIC)
+            {
+                ui_clock_hud_tick();
+                vTaskDelay(pdMS_TO_TICKS(1000));
+            }
+            else
+            {
+                vTaskDelay(pdMS_TO_TICKS(1000));
+            }
             continue;
         }
 
-        /* Sleep in small chunks so reload/interval changes respond quickly */
+        /* Sleep in small chunks so reload/interval/mode changes respond quickly */
         uint32_t elapsed = 0;
         while (elapsed < interval_ms)
         {

@@ -46,18 +46,16 @@
         gap: 8px;
         align-items: center;
       }
-      main {
-        max-width: 1120px;
+      main.single-col,
+      .log-bar {
+        max-width: 760px;
         margin: 16px auto;
         padding: 0 14px;
-        display: grid;
-        grid-template-columns: 1.1fr 1.15fr;
-        gap: 16px;
       }
-      @media (max-width: 900px) {
-        main {
-          grid-template-columns: 1fr;
-        }
+      main.single-col {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
       }
       .card {
         background: var(--panel);
@@ -70,6 +68,7 @@
         font-size: 15px;
       }
       input,
+      select,
       button {
         font: inherit;
         border-radius: 7px;
@@ -104,6 +103,27 @@
         opacity: 0.5;
         cursor: not-allowed;
       }
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .tab-btn {
+        background: #0d1117;
+        border-color: var(--line);
+        color: var(--muted);
+      }
+      .tab-btn.active {
+        background: #212830;
+        border-color: var(--acc);
+        color: var(--ink);
+      }
+      .tab-pane {
+        display: none;
+      }
+      .tab-pane.active {
+        display: block;
+      }
       .stage-wrap {
         display: flex;
         flex-direction: column;
@@ -118,7 +138,7 @@
         overflow: hidden;
         border: 2px solid var(--acc);
         border-radius: 6px;
-        background: #050709;
+        background: #000000;
       }
       .crop-box {
         touch-action: none;
@@ -152,8 +172,13 @@
       .controls {
         width: 100%;
         display: grid;
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
+      }
+      @media (max-width: 560px) {
+        .controls {
+          grid-template-columns: 1fr;
+        }
       }
       .meter {
         font-size: 13px;
@@ -171,36 +196,13 @@
       .meter .err {
         color: var(--err);
       }
-      .tabs {
-        display: flex;
-        gap: 6px;
-        border-bottom: 1px solid var(--line);
-        padding-bottom: 10px;
-        margin-bottom: 12px;
-      }
-      .tab-btn {
-        background: #0d1117;
-        border-color: var(--line);
-        color: var(--muted);
-      }
-      .tab-btn.active {
-        background: #212830;
-        border-color: var(--acc);
-        color: var(--ink);
-      }
-      .tab-pane {
-        display: none;
-      }
-      .tab-pane.active {
-        display: block;
-      }
       .photos-grid {
         display: grid;
         grid-template-columns: 1fr 184px;
         gap: 12px;
         align-items: start;
       }
-      @media (max-width: 640px) {
+      @media (max-width: 600px) {
         .photos-grid {
           grid-template-columns: 1fr;
         }
@@ -258,6 +260,25 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      .mode-group {
+        display: flex;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .mode-option {
+        flex: 1;
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #0d1117;
+        cursor: pointer;
+      }
+      .mode-option input {
+        margin-top: 2px;
+      }
       .danger-box {
         border: 1px solid rgba(248, 81, 73, 0.45);
         border-radius: 8px;
@@ -265,10 +286,8 @@
         margin-bottom: 12px;
         background: rgba(248, 81, 73, 0.06);
       }
-      .log-bar {
-        max-width: 1120px;
-        margin: 0 auto 20px;
-        padding: 0 14px;
+      .danger-box:last-child {
+        margin-bottom: 0;
       }
       pre.log {
         background: #0d1117;
@@ -276,7 +295,7 @@
         border-radius: 8px;
         padding: 10px;
         font-size: 12px;
-        max-height: 190px;
+        max-height: 200px;
         overflow: auto;
         margin: 8px 0 0;
         white-space: pre-wrap;
@@ -323,9 +342,19 @@
       </div>
     </header>
 
-    <main>
-      <section class="card">
-        <h2>Crop & Export (172×320 Baseline JPEG)</h2>
+    <main class="single-col">
+      <nav class="card tabs" role="tablist" aria-label="Sections">
+        <button class="tab-btn active" data-tab="crop">
+          Crop &amp; Export
+        </button>
+        <button class="tab-btn" data-tab="photos">SD Photos</button>
+        <button class="tab-btn" data-tab="display">Display</button>
+        <button class="tab-btn" data-tab="wifi">Wi-Fi</button>
+        <button class="tab-btn" data-tab="danger">Danger Zone</button>
+      </nav>
+
+      <section id="pane-crop" class="card tab-pane active">
+        <h2>Crop &amp; Export (172×320 Baseline JPEG)</h2>
         <div class="stage-wrap">
           <div class="row" style="width: 100%; justify-content: space-between">
             <input id="fileInput" type="file" accept="image/*" />
@@ -384,101 +413,128 @@
         </div>
       </section>
 
-      <section class="card">
-        <div class="tabs" role="tablist">
-          <button class="tab-btn active" data-tab="photos">SD Photos</button>
-          <button class="tab-btn" data-tab="wifi">Wi-Fi</button>
-          <button class="tab-btn" data-tab="danger">Danger Zone</button>
-        </div>
-
-        <div id="pane-photos" class="tab-pane active">
-          <div
-            class="row"
-            style="justify-content: space-between; margin-bottom: 8px"
-          >
+      <section id="pane-photos" class="card tab-pane">
+        <div
+          class="row"
+          style="justify-content: space-between; margin-bottom: 8px"
+        >
+          <h2 style="margin: 0">SD Photos Management</h2>
+          <div class="row">
             <span id="photosSummary" class="meta">0 photos</span>
             <button id="loadPhotosBtn" class="sec">List</button>
           </div>
-          <div class="photos-grid">
-            <ul id="fileList" class="files">
-              <li class="meta">Loading...</li>
-            </ul>
-            <div
-              style="
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                gap: 6px;
-              "
-            >
-              <div class="preview-frame">
-                <img id="sdPreviewImg" alt="Selected SD photo preview" />
-                <span
-                  id="sdPreviewHint"
-                  class="meta"
-                  style="padding: 8px; text-align: center"
-                  >Click a photo to preview</span
-                >
-              </div>
-              <span id="sdPreviewMeta" class="meta" style="text-align: center"
-                >—</span
+        </div>
+        <div class="photos-grid">
+          <ul id="fileList" class="files">
+            <li class="meta">Loading...</li>
+          </ul>
+          <div
+            style="
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              gap: 6px;
+            "
+          >
+            <div class="preview-frame">
+              <img id="sdPreviewImg" alt="Selected SD photo preview" />
+              <span
+                id="sdPreviewHint"
+                class="meta"
+                style="padding: 8px; text-align: center"
+                >Default black (#000000) when empty</span
               >
-              <button
-                id="clearSdPreviewBtn"
-                class="sec"
-                style="width: 100%"
-                disabled
-              >
-                Clear Preview
-              </button>
             </div>
-          </div>
-        </div>
-
-        <div id="pane-wifi" class="tab-pane">
-          <h2>Router Wi-Fi (NVS)</h2>
-          <div id="wifiStatus" class="meta" style="margin-bottom: 10px">
-            Checking...
-          </div>
-          <div class="row" style="margin-bottom: 10px">
-            <input
-              id="ssidInput"
-              type="text"
-              placeholder="Router SSID"
-              style="flex: 1"
-            />
-            <input
-              id="passInput"
-              type="password"
-              placeholder="Password"
-              style="flex: 1"
-            />
-          </div>
-          <button id="saveWifiBtn" class="sec">Save & Connect STA</button>
-        </div>
-
-        <div id="pane-danger" class="tab-pane">
-          <div class="danger-box">
-            <h2 style="color: var(--err)">Erase All Photos</h2>
-            <p class="meta" style="margin: 0 0 10px">
-              Deletes every JPEG in <code>/sdcard/photos</code> and reloads the
-              slideshow playlist.
-            </p>
-            <button id="openErasePhotosBtn" class="danger">
-              Erase All Photos…
+            <span id="sdPreviewMeta" class="meta" style="text-align: center"
+              >Black fallback</span
+            >
+            <button
+              id="clearSdPreviewBtn"
+              class="sec"
+              style="width: 100%"
+              disabled
+            >
+              Clear Preview
             </button>
           </div>
-          <div class="danger-box">
-            <h2 style="color: var(--err)">Reset Wi-Fi NVS</h2>
-            <p class="meta" style="margin: 0 0 10px">
-              Clears <code>wifi_cfg</code> from NVS and disconnects STA. You
-              will need the <code>PhotoClock-C5</code> AP
-              (<code>192.168.4.1</code>) to reconfigure.
-            </p>
-            <button id="openResetWifiBtn" class="danger">
-              Reset Wi-Fi NVS…
-            </button>
-          </div>
+        </div>
+      </section>
+
+      <section id="pane-display" class="card tab-pane">
+        <h2>Display Settings</h2>
+        <div class="mode-group">
+          <label class="mode-option">
+            <input type="radio" name="displayMode" value="slideshow" checked />
+            <div>
+              <strong>Slideshow</strong>
+              <div class="meta">
+                Cycle JPEGs on SD; black (#000000) if empty.
+              </div>
+            </div>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="displayMode" value="static" />
+            <div>
+              <strong>Static Image</strong>
+              <div class="meta">Hold one photo; black (#000000) if empty.</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="row" style="margin-bottom: 12px">
+          <label class="meta" for="staticPhotoSelect">Static Photo</label>
+          <select id="staticPhotoSelect" style="flex: 1">
+            <option value="">Default Black (#000000)</option>
+          </select>
+          <button id="saveDisplayBtn">Apply Display Mode</button>
+        </div>
+
+        <div id="displayStatus" class="meta">
+          Fallback: Black (#000000) when no SD photos are present.
+        </div>
+      </section>
+
+      <section id="pane-wifi" class="card tab-pane">
+        <h2>Router Wi-Fi (NVS)</h2>
+        <div id="wifiStatus" class="meta" style="margin-bottom: 10px">
+          Checking...
+        </div>
+        <div class="row" style="margin-bottom: 10px">
+          <input
+            id="ssidInput"
+            type="text"
+            placeholder="Router SSID"
+            style="flex: 1"
+          />
+          <input
+            id="passInput"
+            type="password"
+            placeholder="Password"
+            style="flex: 1"
+          />
+        </div>
+        <button id="saveWifiBtn" class="sec">Save &amp; Connect STA</button>
+      </section>
+
+      <section id="pane-danger" class="card tab-pane">
+        <div class="danger-box">
+          <h2 style="color: var(--err)">Erase All Photos</h2>
+          <p class="meta" style="margin: 0 0 10px">
+            Deletes every JPEG in <code>/sdcard/photos</code> and falls back to
+            a black (<code>#000000</code>) screen.
+          </p>
+          <button id="openErasePhotosBtn" class="danger">
+            Erase All Photos…
+          </button>
+        </div>
+        <div class="danger-box">
+          <h2 style="color: var(--err)">Reset Wi-Fi NVS</h2>
+          <p class="meta" style="margin: 0 0 10px">
+            Clears <code>wifi_cfg</code> from NVS and disconnects STA. Reconnect
+            to <code>PhotoClock-C5</code> (<code>192.168.4.1</code>) to
+            reconfigure.
+          </p>
+          <button id="openResetWifiBtn" class="danger">Reset Wi-Fi NVS…</button>
         </div>
       </section>
     </main>
@@ -486,13 +542,13 @@
     <div class="log-bar">
       <div class="card" style="padding: 10px 14px">
         <div class="row" style="justify-content: space-between">
-          <button id="toggleLogBtn" class="sec">Show Log</button>
+          <button id="toggleLogBtn" class="sec">Hide Log</button>
           <div class="row">
             <span id="logCount" class="meta">0 entries</span>
             <button id="clearLogBtn" class="sec">Clear</button>
           </div>
         </div>
-        <pre id="log" class="log" style="display: none"></pre>
+        <pre id="log" class="log"></pre>
       </div>
     </div>
 
@@ -537,10 +593,18 @@
       const W = 172,
         H = 320,
         MAX_BYTES = 180 * 1024;
+      const DISPLAY_PREF_KEY = "photoclock_display_pref_v1";
       const $ = (id) => document.getElementById(id);
       const apiBase = () => $("baseUrl").value.trim().replace(/\/+$/, "");
 
       let logEntries = 0;
+      let latestFiles = [];
+      let displayPref = {
+        mode: "slideshow",
+        static_photo: "",
+        fallback: "black",
+      };
+
       function log(msg) {
         logEntries++;
         const el = $("log");
@@ -564,7 +628,7 @@
         };
       });
 
-      // Collapsible log
+      // Log
       $("toggleLogBtn").onclick = () => {
         const el = $("log");
         const hidden = el.style.display === "none";
@@ -575,6 +639,99 @@
         $("log").textContent = "";
         logEntries = 0;
         $("logCount").textContent = "0 entries";
+      };
+
+      // Display Settings + Black fallback
+      function loadSavedDisplayPref() {
+        try {
+          const raw = localStorage.getItem(DISPLAY_PREF_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            displayPref = {
+              mode: parsed.mode === "static" ? "static" : "slideshow",
+              static_photo: parsed.static_photo || "",
+              fallback: "black",
+            };
+          }
+        } catch (_) {}
+        syncDisplayControls();
+      }
+
+      function syncDisplayControls() {
+        document.querySelectorAll('input[name="displayMode"]').forEach((r) => {
+          r.checked = r.value === displayPref.mode;
+        });
+        const sel = $("staticPhotoSelect");
+        const exists = latestFiles.some(
+          (f) => f.name === displayPref.static_photo,
+        );
+        sel.value = exists ? displayPref.static_photo : "";
+        const isStatic = displayPref.mode === "static";
+        sel.disabled = !isStatic || latestFiles.length === 0;
+        updateDisplayStatusText();
+      }
+
+      function updateDisplayStatusText() {
+        if (!latestFiles.length) {
+          $("displayStatus").textContent =
+            `Mode: ${displayPref.mode} · No SD photos -> Default Black (#000000) background`;
+          return;
+        }
+        if (displayPref.mode === "static") {
+          const target = displayPref.static_photo || latestFiles[0].name;
+          $("displayStatus").textContent = `Mode: static · Holding ${target}`;
+        } else {
+          $("displayStatus").textContent =
+            `Mode: slideshow · Cycling ${latestFiles.length} SD photo(s)`;
+        }
+      }
+
+      function rebuildStaticPhotoOptions(files) {
+        const sel = $("staticPhotoSelect");
+        sel.innerHTML = `<option value="">Default Black (#000000)</option>`;
+        for (const f of files) {
+          const opt = document.createElement("option");
+          opt.value = f.name;
+          opt.textContent = f.name;
+          sel.appendChild(opt);
+        }
+        syncDisplayControls();
+      }
+
+      document.querySelectorAll('input[name="displayMode"]').forEach((r) => {
+        r.onchange = () => {
+          displayPref.mode = r.value;
+          syncDisplayControls();
+        };
+      });
+
+      $("saveDisplayBtn").onclick = async () => {
+        displayPref.mode =
+          document.querySelector('input[name="displayMode"]:checked')?.value ||
+          "slideshow";
+        displayPref.static_photo = $("staticPhotoSelect").value;
+        displayPref.fallback = "black";
+        localStorage.setItem(DISPLAY_PREF_KEY, JSON.stringify(displayPref));
+        updateDisplayStatusText();
+
+        try {
+          const res = await fetch(`${apiBase()}/api/display`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(displayPref),
+          });
+          if (res.status === 404) {
+            log(
+              `Display saved locally (${displayPref.mode}); firmware /api/display not implemented yet`,
+            );
+            return;
+          }
+          log(`Display apply: ${res.status} ${await res.text()}`);
+        } catch (err) {
+          log(
+            `Display saved locally (${displayPref.mode}); device unreachable: ${err.message}`,
+          );
+        }
       };
 
       // Cropper state
@@ -650,6 +807,8 @@
         c.width = W;
         c.height = H;
         const ctx = c.getContext("2d");
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, W, H);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
         const s = baseScale() * zoom;
@@ -750,6 +909,10 @@
         dragging = false;
       });
 
+      // SD Photos + Preview cache
+      const previewCache = new Map();
+      let selectedPhoto = null;
+
       function invalidatePreviewCacheForName(name) {
         for (const key of previewCache.keys()) {
           if (key.startsWith(`${name}:`)) {
@@ -759,33 +922,7 @@
         }
       }
 
-      $("uploadBtn").onclick = async () => {
-        if (!lastBlob) return;
-        const name = $("outName").value.trim() || "photo.jpg";
-        $("uploadBtn").disabled = true;
-        try {
-          const res = await fetch(
-            `${apiBase()}/api/upload?name=${encodeURIComponent(name)}`,
-            { method: "POST", body: lastBlob },
-          );
-          const txt = await res.text();
-          log(`Upload ${name}: ${res.status} ${txt}`);
-          if (res.ok) {
-            invalidatePreviewCacheForName(name);
-            loadPhotos();
-          }
-        } catch (err) {
-          log(`Upload error: ${err.message}`);
-        } finally {
-          $("uploadBtn").disabled = !lastBlob;
-        }
-      };
-
-      // SD Photos + Preview cache
-      const previewCache = new Map();
-      let selectedPhoto = null;
-
-      function clearSdPreview() {
+      function clearSdPreview(isEmptySd = false) {
         selectedPhoto = null;
         document.querySelectorAll("#fileList li[data-name]").forEach((li) => {
           li.classList.remove("selected");
@@ -793,8 +930,10 @@
         $("sdPreviewImg").removeAttribute("src");
         $("sdPreviewImg").style.display = "none";
         $("sdPreviewHint").style.display = "block";
-        $("sdPreviewHint").textContent = "Click a photo to preview";
-        $("sdPreviewMeta").textContent = "—";
+        $("sdPreviewHint").textContent = isEmptySd
+          ? "No SD photos — Black (#000000)"
+          : "Default black (#000000) when empty";
+        $("sdPreviewMeta").textContent = "Black fallback";
         $("clearSdPreviewBtn").disabled = true;
       }
 
@@ -834,7 +973,29 @@
         }
       }
 
-      $("clearSdPreviewBtn").onclick = clearSdPreview;
+      $("clearSdPreviewBtn").onclick = () => clearSdPreview(false);
+
+      $("uploadBtn").onclick = async () => {
+        if (!lastBlob) return;
+        const name = $("outName").value.trim() || "photo.jpg";
+        $("uploadBtn").disabled = true;
+        try {
+          const res = await fetch(
+            `${apiBase()}/api/upload?name=${encodeURIComponent(name)}`,
+            { method: "POST", body: lastBlob },
+          );
+          const txt = await res.text();
+          log(`Upload ${name}: ${res.status} ${txt}`);
+          if (res.ok) {
+            invalidatePreviewCacheForName(name);
+            loadPhotos();
+          }
+        } catch (err) {
+          log(`Upload error: ${err.message}`);
+        } finally {
+          $("uploadBtn").disabled = !lastBlob;
+        }
+      };
 
       async function loadPhotos() {
         const list = $("fileList");
@@ -842,6 +1003,9 @@
           const res = await fetch(`${apiBase()}/api/photos`);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const files = await res.json();
+          latestFiles = files;
+          rebuildStaticPhotoOptions(files);
+
           const totalBytes = files.reduce(
             (acc, f) => acc + (f.size > 0 ? f.size : 0),
             0,
@@ -850,8 +1014,8 @@
             `${files.length} photo(s) · ${(totalBytes / 1024).toFixed(1)} KB`;
           list.innerHTML = "";
           if (!files.length) {
-            list.innerHTML = `<li class="meta">No JPEGs found in /sdcard/photos.</li>`;
-            clearSdPreview();
+            list.innerHTML = `<li class="meta">No JPEGs in /sdcard/photos (default black #000000).</li>`;
+            clearSdPreview(true);
             return;
           }
           for (const f of files) {
@@ -872,7 +1036,7 @@
               log(`Delete ${f.name}: ${r.status} ${await r.text()}`);
               if (r.ok) {
                 invalidatePreviewCacheForName(f.name);
-                if (selectedPhoto === f.name) clearSdPreview();
+                if (selectedPhoto === f.name) clearSdPreview(false);
                 loadPhotos();
               }
             };
@@ -924,7 +1088,7 @@
         }
       };
 
-      // Confirmation modals for Danger Zone
+      // Danger Zone modals
       let pendingModalAction = null;
       function openModal({ title, body, keyword, confirmLabel, action }) {
         $("modalTitle").textContent = title;
@@ -955,7 +1119,7 @@
       $("openErasePhotosBtn").onclick = () =>
         openModal({
           title: "Erase All Photos?",
-          body: "This permanently deletes every JPEG stored in /sdcard/photos.",
+          body: "This permanently deletes every JPEG stored in /sdcard/photos and falls back to black (#000000).",
           keyword: "ERASE",
           confirmLabel: "Erase All",
           action: async () => {
@@ -965,7 +1129,7 @@
             log(`Erase all: ${res.status} ${await res.text()}`);
             for (const url of previewCache.values()) URL.revokeObjectURL(url);
             previewCache.clear();
-            clearSdPreview();
+            clearSdPreview(true);
             loadPhotos();
           },
         });
@@ -993,6 +1157,7 @@
       };
       $("loadPhotosBtn").onclick = loadPhotos;
 
+      loadSavedDisplayPref();
       loadStatusAndWifi();
       loadPhotos();
     </script>

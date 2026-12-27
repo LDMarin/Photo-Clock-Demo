@@ -16,7 +16,20 @@ static slideshow_ctx_t s_slideshow_ctx = {
     .root_dir = "/sdcard/photos",
     .interval_ms = 8000,
     .shuffle = true,
+    .display_mode = NET_WEB_DISPLAY_SLIDESHOW,
 };
+
+static void on_display_changed_cb(net_web_display_mode_t mode,
+                                  const char *static_photo,
+                                  void *user_ctx)
+{
+    slideshow_ctx_t *ctx = (slideshow_ctx_t *)user_ctx;
+    if (!ctx || !ctx->lock)
+    {
+        return;
+    }
+    slideshow_set_display_mode(ctx, mode, static_photo);
+}
 
 static void on_photos_changed_cb(void *user_ctx)
 {
@@ -93,6 +106,7 @@ void app_main(void)
         .default_shuffle = s_slideshow_ctx.shuffle,
         .on_config_changed = on_config_changed_cb,
         .on_photos_changed = on_photos_changed_cb,
+        .on_display_changed = handles.sd_mounted ? on_display_changed_cb : NULL,
         .user_ctx = handles.sd_mounted ? &s_slideshow_ctx : NULL,
     };
 

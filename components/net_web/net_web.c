@@ -31,10 +31,14 @@ static char s_sta_ip[16] = "0.0.0.0";
 static char s_saved_ssid[33] = {0};
 static int s_sta_retry = 0;
 
+static char s_display_mode[16] = "slideshow";
+static char s_static_photo[96] = {0};
+
 #define STA_MAX_RETRY 5
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT BIT1
 #define WIFI_NVS_NS "wifi_cfg"
+#define DISPLAY_NVS_NS "display_cfg"
 
 static const char INDEX_HTML[] =
     "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -188,6 +192,45 @@ static bool apply_saved_sta_config(bool reconnect)
     return true;
 }
 
+static void load_display_nvs(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(DISPLAY_NVS_NS, NVS_READONLY, &h) != ESP_OK)
+        return;
+
+    char mode[16] = {0};
+    size_t len = sizeof(mode);
+    if (nvs_get_str(h, "mode", mode, &len) == ESP_OK &&
+        (strcmp(mode, "slideshow") == 0 || strcmp(mode, "static") == 0))
+    {
+        strlcpy(s_display_mode, mode, sizeof(s_display_mode));
+    }
+
+    char photo[96] = {0};
+    len = sizeof(photo);
+    if (nvs_get_str(h, "static_photo", photo, &len) == ESP_OK &&
+        (photo[0] == '\0' || is_safe_photo_name(photo)))
+    {
+        strlcpy(s_static_photo, photo, sizeof(s_static_photo));
+    }
+    nvs_close(h);
+}
+
+static esp_err_t save_display_nvs(const char *mode, const char *photo)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(DISPLAY_NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK)
+        return err;
+    err = nvs_set_str(h, "mode", mode);
+    if (err == ESP_OK)
+        err = nvs_set_str(h, "static_photo", photo ? photo : "");
+    if (err == ESP_OK)
+        err = nvs_commit(h);
+    nvs_close(h);
+    return err;
+}
+
 static bool json_extract_str(const char *body, const char *key, char *out, size_t out_sz)
 {
     char pat[48];
@@ -281,6 +324,64 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     set_cors_headers(req);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
+}
+
+static esp_err_t display_post_handler(httpd_req_t *req)
+{
+    set_cors_headers(req);
+    if (req->content_len <= 0 || req->content_len > 256)
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid payload");
+        return ESP_FAIL;
+    }
+
+    char body[257] = {0};
+    int r = httpd_req_recv(req, body, req->content_len);
+    if (r <= 0)
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Read failed");
+        return ESP_FAIL;
+    }
+
+    char mode[16] = {0};
+    char photo[96] = {0};
+    if (!json_extract_str(body, "mode", mode, sizeof(mode)) ||
+        (strcmp(mode, "slideshow") != 0 && strcmp(mode, "static") != 0))
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "mode must be slideshow or static");
+        return ESP_FAIL;
+    }
+
+    json_extract_str(body, "static_photo", photo, sizeof(photo));
+    if (photo[0] != '\0' && !is_safe_photo_name(photo))
+    {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid static_photo name");
+        return ESP_FAIL;
+    }
+
+    if (save_display_nvs(mode, photo) != ESP_OK)
+    {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "NVS save failed");
+        return ESP_FAIL;
+    }
+
+    strlcpy(s_display_mode, mode, sizeof(s_display_mode));
+    strlcpy(s_static_photo, photo, sizeof(s_static_photo));
+
+    if (s_cfg.on_display_changed)
+    {
+        net_web_display_mode_t m =
+            (strcmp(s_display_mode, "static") == 0) ? NET_WEB_DISPLAY_STATIC
+                                                    : NET_WEB_DISPLAY_SLIDESHOW;
+        s_cfg.on_display_changed(m, s_static_photo, s_cfg.user_ctx);
+    }
+
+    char resp[192];
+    int n = snprintf(resp, sizeof(resp),
+                     "{\"ok\":true,\"mode\":\"%s\",\"static_photo\":\"%s\",\"fallback\":\"black\"}",
+                     s_display_mode, s_static_photo);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, resp, n);
 }
 
 static esp_err_t wifi_get_handler(httpd_req_t *req)
@@ -771,6 +872,7 @@ esp_err_t net_web_start(const net_web_config_t *cfg)
     s_shuffle = cfg->default_shuffle;
 
     ESP_ERROR_CHECK(ensure_nvs_ready());
+    load_display_nvs();
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_wifi_events = xEventGroupCreate();
@@ -803,12 +905,14 @@ esp_err_t net_web_start(const net_web_config_t *cfg)
 
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.stack_size = 6144;
-    hcfg.max_uri_handlers = 18;
+    hcfg.max_uri_handlers = 20;
     ESP_ERROR_CHECK(httpd_start(&s_server, &hcfg));
 
     httpd_uri_t u_root = {.uri = "/", .method = HTTP_GET, .handler = root_get_handler};
     httpd_uri_t u_favicon = {.uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_get_handler};
     httpd_uri_t u_status = {.uri = "/api/status", .method = HTTP_GET, .handler = status_get_handler};
+    httpd_uri_t u_display_post = {.uri = "/api/display", .method = HTTP_POST, .handler = display_post_handler};
+    httpd_uri_t u_display_opt = {.uri = "/api/display", .method = HTTP_OPTIONS, .handler = options_handler};
     httpd_uri_t u_wifi_get = {.uri = "/api/wifi", .method = HTTP_GET, .handler = wifi_get_handler};
     httpd_uri_t u_wifi_post = {.uri = "/api/wifi", .method = HTTP_POST, .handler = wifi_post_handler};
     httpd_uri_t u_wifi_del = {.uri = "/api/wifi", .method = HTTP_DELETE, .handler = wifi_delete_handler};
@@ -826,6 +930,8 @@ esp_err_t net_web_start(const net_web_config_t *cfg)
     httpd_register_uri_handler(s_server, &u_root);
     httpd_register_uri_handler(s_server, &u_favicon);
     httpd_register_uri_handler(s_server, &u_status);
+    httpd_register_uri_handler(s_server, &u_display_post);
+    httpd_register_uri_handler(s_server, &u_display_opt);
     httpd_register_uri_handler(s_server, &u_wifi_get);
     httpd_register_uri_handler(s_server, &u_wifi_post);
     httpd_register_uri_handler(s_server, &u_wifi_del);
@@ -840,7 +946,8 @@ esp_err_t net_web_start(const net_web_config_t *cfg)
     httpd_register_uri_handler(s_server, &u_upload);
     httpd_register_uri_handler(s_server, &u_upload_opt);
 
-    ESP_LOGI(TAG, "AP '%s' & HTTP server started", (char *)ap_cfg.ap.ssid);
+    ESP_LOGI(TAG, "AP '%s' & HTTP server started (display=%s)",
+             (char *)ap_cfg.ap.ssid, s_display_mode);
     return ESP_OK;
 }
 
